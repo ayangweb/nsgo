@@ -16,7 +16,7 @@ order: 83
 | Linux | 安装到 `/opt/<slug>` 的 `.deb` 和 Arch `.pkg.tar.gz`，以及在任何发行版上都能运行的 `.AppImage` |
 
 - `build.installers: false`（或 `-installers=false`）跳过安装程序；`build.skip_installers: [macos]` 跳过某个系统，比如在挂载磁盘映像会失败的无界面 Mac 上。
-- Windows 安装程序只用 Go 就能构建，支持应用的语言，接受 `/S` 静默安装和 `/D=<folder>` 指定目录。
+- Windows 安装程序只用 Go 就能构建，支持应用的语言，接受 `/S` 静默安装和 `/D=<folder>` 指定目录。在安装程序的文件夹选择框中选择目录时，会安装到该目录下的 `<name>` 子文件夹，所选目录本身已是 `<name>` 时不重复添加。
 - AppImage 需要 FUSE，并内嵌供 AppImageUpdate 使用的更新定位信息；请把它的 `.zsync` 一并上传。`linux.appimage_update` 可以指向别处。
 
 ## 图片与元数据

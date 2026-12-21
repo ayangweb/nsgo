@@ -3,7 +3,9 @@ package windowsinstaller
 import (
 	"encoding/binary"
 	"fmt"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"syscall"
 )
@@ -106,7 +108,16 @@ func chooseDirectory(parent uintptr, current, title string) string {
 	}
 	return ""
 }
-func confirmInstall(m Manifest, dir string, w dialogWords) (string, bool, bool, error) {
+
+// browseInstallDirectory places a folder chosen in the browse dialog under the app's stable folder name, as the default %LOCALAPPDATA%\Programs\<name> does, without repeating the name when the chosen folder already carries it.
+func browseInstallDirectory(selected, name string) string {
+	selected = filepath.Clean(selected)
+	if strings.EqualFold(filepath.Base(selected), name) {
+		return selected
+	}
+	return filepath.Join(selected, name)
+}
+func confirmInstall(m Manifest, folder, dir string, w dialogWords) (string, bool, bool, error) {
 	d := dialog(m.Name, w.Install+" "+m.Name, dir, w)
 	d.button(2, w.Cancel)
 	d.string(92, w.Desktop)
@@ -116,7 +127,7 @@ func confirmInstall(m Manifest, dir string, w dialogWords) (string, bool, bool, 
 	d.callback(func(hwnd uintptr, notification uint32, wparam, lparam, data uintptr) uintptr {
 		if notification == 2 && wparam == 101 {
 			if selected := chooseDirectory(hwnd, dir, w.Browse); selected != "" {
-				dir = selected
+				dir = browseInstallDirectory(selected, folder)
 				p := wide(dir)
 				d.keep(p)
 				user32.NewProc("SendMessageW").Call(hwnd, 1024+108, 0, ptr(p))
