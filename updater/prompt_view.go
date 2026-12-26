@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/updater/locales"
 )
 
@@ -189,14 +188,14 @@ func (p *prompt) iconTile() core.Node {
 			Height:         core.Pt(64),
 			FlexShrink:     core.NoShrink,
 			CornerRadius:   14,
-			Background:     ui.ColorAccentFill,
+			Background:     core.ColorAccent,
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifyCenter,
 		},
 		Children: []core.Node{
 			core.Text{
 				Content: appInitial(),
-				Style:   core.Style{FontSize: 30, LineHeight: 34, FontWeight: ui.Semibold, Color: core.ColorAccentText},
+				Style:   core.Style{FontSize: 30, LineHeight: 34, FontWeight: core.FontWeightSemibold, Color: core.ColorAccentText},
 			},
 		},
 	}
@@ -224,14 +223,14 @@ func (p *prompt) body(v promptView) core.Node {
 		core.Text{
 			TestID:  "updater.title",
 			Content: v.heading,
-			Style:   ui.TypeTitle.Merge(core.Style{Color: core.ColorText}),
+			Style:   promptTypeTitle.Merge(core.Style{Color: core.ColorText}),
 		},
 	}
 	if v.message != "" {
 		children = append(children, core.Text{
 			TestID:  "updater.message",
 			Content: v.message,
-			Style:   ui.TypeBody.Merge(core.Style{Color: core.ColorTextMuted}),
+			Style:   promptTypeBody.Merge(core.Style{Color: core.ColorTextMuted}),
 		})
 	}
 	switch v.kind {
@@ -242,7 +241,7 @@ func (p *prompt) body(v promptView) core.Node {
 				Content:    v.detail,
 				MaxLines:   4,
 				Selectable: core.SelectableOn,
-				Style:      ui.TypeCaption.Merge(core.Style{Color: core.ColorTextMuted}),
+				Style:      promptTypeCaption.Merge(core.Style{Color: core.ColorTextMuted}),
 			})
 		}
 	case promptChecking, promptInstalling:
@@ -257,7 +256,7 @@ func (p *prompt) body(v promptView) core.Node {
 				}
 				return p.msgs.Progress(megabytes(s.Loaded), megabytes(s.Total))
 			},
-			Style: ui.TypeBody.Merge(core.Style{Color: core.ColorTextMuted}),
+			Style: promptTypeBody.Merge(core.Style{Color: core.ColorTextMuted}),
 		})
 		children = append(children, p.progressBar(false, v.heading))
 	case promptAvailable:
@@ -272,21 +271,18 @@ func (p *prompt) body(v promptView) core.Node {
 }
 
 func (p *prompt) progressBar(indeterminate bool, label string) core.Node {
-	bar := ui.Progress{
-		TestID: "updater.progress.bar",
-		Label:  label,
-		Style:  core.Style{Width: core.Pct(100)},
-	}
 	if indeterminate {
-		bar.Indeterminate = func() bool { return true }
-		bar.Value = func() float32 { return 0 }
-	} else {
-		bar.Indeterminate = func() bool { return core.UpdaterStatus(p.cx).Total <= 0 }
-		bar.Value = func() float32 { return float32(core.UpdaterStatus(p.cx).Fraction() * 100) }
+		return core.View{
+			Style:    core.Style{Padding: core.Edges{Top: 8}},
+			Children: []core.Node{promptProgress(p.cx, func() bool { return true }, func() float32 { return 0 }, label)},
+		}
 	}
 	return core.View{
-		Style:    core.Style{Padding: core.Edges{Top: 8}},
-		Children: []core.Node{bar},
+		Style: core.Style{Padding: core.Edges{Top: 8}},
+		Children: []core.Node{promptProgress(p.cx,
+			func() bool { return core.UpdaterStatus(p.cx).Total <= 0 },
+			func() float32 { return float32(core.UpdaterStatus(p.cx).Fraction() * 100) },
+			label)},
 	}
 }
 
@@ -300,20 +296,9 @@ func (p *prompt) notesSection(v promptView) core.Node {
 	heading := core.Text{
 		TestID:  "updater.notes.label",
 		Content: p.msgs.ReleaseNotes(),
-		Style:   ui.TypeCaption.Merge(core.Style{FontWeight: ui.Semibold, Color: core.ColorTextMuted}),
+		Style:   promptTypeCaption.Merge(core.Style{FontWeight: core.FontWeightSemibold, Color: core.ColorTextMuted}),
 	}
-	text := ui.TextView{
-		TestID:     "updater.notes.text",
-		Markdown:   v.notes,
-		OpenLinks:  true,
-		Selectable: true,
-	}
-	scroll := ui.ScrollView{
-		TestID:       "updater.notes.scroll",
-		EdgeColor:    func() core.Color { return core.ColorSurface },
-		ContentStyle: core.Style{Padding: core.All(12)},
-		Children:     []core.Node{text},
-	}
+	scroll := promptScroll("updater.notes.scroll", promptNotesText(v.notes))
 	box := core.View{
 		TestID: "updater.notes",
 		Style: core.Style{
@@ -348,12 +333,12 @@ func (p *prompt) automaticCheckbox() core.Node {
 		TestID: "updater.automatic.row",
 		Style:  core.Style{Padding: core.Edges{Top: 8}},
 		Children: []core.Node{
-			ui.Checkbox{
-				TestID:   "updater.automatic",
-				Text:     p.msgs.AutomaticDownloads(),
-				Checked:  func() bool { return p.checked != nil && p.checked.Get() },
-				OnChange: p.setAutomaticDownloads,
-			},
+			promptCheckbox(
+				p.msgs.AutomaticDownloads(),
+				"updater.automatic",
+				func() bool { return p.checked != nil && p.checked.Get() },
+				p.setAutomaticDownloads,
+			),
 		},
 	}
 }
@@ -403,24 +388,4 @@ func (p *prompt) footer(v promptView) core.Node {
 		Style:    core.Style{Direction: core.Row, Gap: 10, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink, MinHeight: core.Pt(28)},
 		Children: children,
 	}
-}
-
-func promptButton(label string, primary bool, testID string, disabled, autoFocus bool, onPress func()) ui.Button {
-	variant := ui.ButtonSecondary
-	if primary {
-		variant = ui.ButtonPrimary
-	}
-	b := ui.Button{
-		Text:      label,
-		Variant:   variant,
-		TestID:    testID,
-		AutoFocus: autoFocus,
-		Style:     core.Style{MinWidth: core.Pt(84)},
-		OnPress:   onPress,
-	}
-	if disabled {
-		b.Disabled = func() bool { return true }
-		b.OnPress = nil
-	}
-	return b
 }

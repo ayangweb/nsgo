@@ -217,8 +217,8 @@ var layers = []struct {
 	{"internal/updatepatch", nil},
 	// An app that hands the updater its own HTTP client links net/http through this alone.
 	{"updater/updatehttp", []string{"core"}},
-	// The update window is drawn with ui and opened with desktop, so every app that links the updater links the Markdown text view too.
-	{"updater", []string{"core", "desktop", "i18n", "ui/", "updater/locales"}},
+	// The update window uses base's unstyled desktop controls, base/textview's Markdown renderer and desktop windows, not ui, so a minimal app linking the updater links no canvas or native element.
+	{"updater", []string{"base/", "core", "desktop", "i18n", "updater/locales"}},
 	{"icons/", []string{"core"}},
 	{"image/svg", []string{"internal/platform/svgdecode"}},
 	{"ui/chat/locales", []string{"core", "i18n"}},
