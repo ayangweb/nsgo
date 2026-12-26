@@ -130,7 +130,7 @@ func promptProgress(cx *core.Scope, indeterminate func() bool, value func() floa
 }
 
 // promptProgressBar draws base.Progress with the look of a compact desktop
-// progress bar and a sweeping segment while its extent is unknown.
+// progress bar and a segment sweeping across it while its extent is unknown.
 type promptProgressBar struct {
 	indeterminate func() bool
 	value         func() float32
@@ -138,22 +138,22 @@ type promptProgressBar struct {
 }
 
 func (p promptProgressBar) render(cx *core.Scope) core.Node {
-	const height core.Points = 6
+	const (
+		height      core.Points = 6
+		sweepShare              = 0.3
+		sweepPeriod             = 1400 * time.Millisecond
+	)
 	bar := core.Style{CornerRadius: promptRadiusFull, Background: core.ColorAccent}
 	env := cx.Env()
 	still := core.Untracked(cx, env.ReduceMotion)
-	var sweep *core.Signal[bool]
+	// trackWidth places the sweep across the measured track; sweep runs 0 to 1
+	// over and over, so the segment crosses the whole bar like MyGo's.
+	trackWidth := core.NewSignal(cx, core.Points(0))
+	sweep := core.NewAnimatedValue(cx, 0)
 	if p.indeterminate != nil && !still {
-		sweep = core.NewSignal(cx, false)
-		const period = 900 * time.Millisecond
-		var tick func()
-		tick = func() {
-			if p.indeterminate != nil && p.indeterminate() {
-				sweep.Set(!sweep.GetUntracked())
-			}
-			cx.AfterFunc(period, tick)
-		}
-		cx.AfterFunc(0, tick)
+		cx.StartAnimation(core.ValueKeyframes(sweep,
+			core.KeyframeTiming{Duration: sweepPeriod, Iterations: core.Forever},
+			core.Stops(0, 1)...), nil)
 	}
 	var indicatorStyle core.Style
 	var indicatorStyleFunc func() core.Style
@@ -168,20 +168,21 @@ func (p promptProgressBar) render(cx *core.Scope) core.Node {
 			if still {
 				return core.Style{Width: core.Pct(100), Height: core.Pt(height), Animation: core.KeyframeAnimation{Keyframes: core.KeyframesPulse}}
 			}
-			s := core.Style{
-				Width:      core.Pct(100.0 / 3),
-				Height:     core.Pt(height),
-				Transition: core.Transition{Duration: 900 * time.Millisecond, Easing: core.EaseInOut, Properties: core.TransitionTransform},
-			}
-			if sweep.Get() {
-				s.Transform.TranslateXPercent = -200
-			} else {
-				s.Transform.TranslateXPercent = 200
-			}
+			w := float64(trackWidth.Get())
+			share := sweepShare * w
+			from, to := -share, w
 			if env.RTL() {
-				s.Transform.TranslateXPercent = -s.Transform.TranslateXPercent
+				// A right-to-left bar fills from the right, so its sweep goes the other way.
+				from, to = w, -share
 			}
-			return s
+			return core.Style{
+				Width:  core.Pct(sweepShare * 100),
+				Height: core.Pt(height),
+				Animated: &core.AnimatedStyle{TranslateX: core.Interpolate(sweep, core.Interpolation{
+					Input:  []float64{0, 1},
+					Output: []float64{from, to},
+				})},
+			}
 		}
 	}
 	return base.Progress{
@@ -190,6 +191,7 @@ func (p promptProgressBar) render(cx *core.Scope) core.Node {
 		Label:              p.label,
 		TestID:             "updater.progress.bar",
 		Style:              core.Style{Width: core.Pct(100)},
+		OnLayout:           func(b core.Bounds) { trackWidth.Set(b.Size.Width) },
 		TrackStyle:         core.Style{Height: core.Pt(height), CornerRadius: promptRadiusFull, Background: core.ColorText.Faded(0.12), Overflow: core.Hidden},
 		IndicatorStyleFunc: indicatorStyleFunc,
 		IndicatorStyle:     indicatorStyle,
