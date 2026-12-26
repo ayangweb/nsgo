@@ -217,7 +217,8 @@ var layers = []struct {
 	{"internal/updatepatch", nil},
 	// An app that hands the updater its own HTTP client links net/http through this alone.
 	{"updater/updatehttp", []string{"core"}},
-	{"updater", []string{"core", "i18n", "updater/locales"}},
+	// The update window is drawn with ui and opened with desktop, so every app that links the updater links the Markdown text view too.
+	{"updater", []string{"core", "desktop", "i18n", "ui/", "updater/locales"}},
 	{"icons/", []string{"core"}},
 	{"image/svg", []string{"internal/platform/svgdecode"}},
 	{"ui/chat/locales", []string{"core", "i18n"}},
