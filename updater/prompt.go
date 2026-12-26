@@ -112,7 +112,7 @@ func openPrompt(cx *core.Scope, msgs locales.Messages, v promptView, u Update) *
 	scope := cx.Child()
 	p := &prompt{cx: cx, msgs: msgs, key: key, u: u, os: cx.Env().OS(), scope: scope}
 	p.view = core.NewSignal(scope, v)
-	p.checked = core.NewSignal(scope, false)
+	p.checked = core.NewSignal(scope, Status(cx).AutomaticDownloads)
 	scope.Cleanup(func() { forgetPrompt(p) })
 	p.width, p.height = promptSize(v)
 

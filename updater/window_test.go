@@ -88,6 +88,16 @@ func TestUpdateWindowOffersInstallWithNotes(t *testing.T) {
 	if !win.Find("id:updater.automatic").Props.Checked || !updater.Status(root).AutomaticDownloads {
 		t.Fatal("checking automatic downloads did not save the preference")
 	}
+	win.Press("id:updater.button.remind")
+	checkForUpdates(app, root)
+	win = app.Surface("title:" + windowTitle)
+	if !win.Find("id:updater.automatic").Props.Checked {
+		t.Fatal("reopening the window forgot the saved automatic downloads preference")
+	}
+	win.Press("id:updater.automatic")
+	if win.Find("id:updater.automatic").Props.Checked || updater.Status(root).AutomaticDownloads {
+		t.Fatal("unchecking automatic downloads did not save the preference")
+	}
 }
 
 func TestUpdateWindowDownloadsAndRelaunches(t *testing.T) {
