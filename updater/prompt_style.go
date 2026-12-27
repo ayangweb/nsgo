@@ -133,9 +133,9 @@ func promptProgress(cx *core.Scope, indeterminate func() bool, value func() floa
 // progress bar. While its extent is unknown it follows Sparkle's native
 // indeterminate NSProgressIndicator: a capsule with a solid leading edge and
 // a fading trailing gradient sweeping back and forth across the track. Once
-// the extent is known, the filled share stays solid and fades out at its
-// advancing tip, while a muted fill under it keeps the downloaded share
-// readable.
+// the extent is known, the downloaded body stays solid and only a short,
+// eased fade softens its advancing tip, over a muted fill that keeps the
+// downloaded share readable through the fade.
 type promptProgressBar struct {
 	indeterminate func() bool
 	value         func() float32
@@ -149,11 +149,18 @@ const (
 	// solid as AppKit's bar progress indicator draws it.
 	promptCometShare     = 0.58
 	promptCometFadeShare = 0.52
-	promptCometFadeWidth = promptCometShare * promptCometFadeShare
 	promptCometSweep     = 950 * time.Millisecond
-	// promptProgressTrailOpacity is the muted fill behind a determinate bar's
-	// leading capsule, so the soft head stays visible without hiding the
-	// downloaded extent.
+	// promptProgressTipFade is the share of the track the soft leading edge
+	// spans while a determinate bar is filling. Keeping it to a small fixed
+	// share reads as a blurred tip rather than a second, fading segment.
+	promptProgressTipFade = 0.08
+	// promptProgressTipClose is the share of the track before completion over
+	// which the soft tip narrows away, so a finished bar ends solid.
+	promptProgressTipClose = 0.12
+	// promptProgressSolidShare keeps most of even a very short fill solid.
+	promptProgressSolidShare = 0.55
+	// promptProgressTrailOpacity is the muted fill behind the soft tip, so
+	// the downloaded extent stays visible through the fade.
 	promptProgressTrailOpacity = 0.45
 )
 
@@ -232,30 +239,43 @@ func promptProgressValue(value func() float32) float32 {
 	return v / 100
 }
 
-// promptProgressFill returns the muted fill and the single leading fade for
-// a determinate bar filled to fraction (0..1). The gradient spans the wider
-// of the fill and one comet capsule, mirroring the indeterminate profile's
-// proportions: the downloaded body stays solid and its advancing tip fades
-// out across the leading edge, so the soft end points in the direction of
-// travel. The gradient is expressed in the indicator's own box, so it
+// promptProgressFill returns the muted fill and the eased leading fade for
+// a determinate bar filled to fraction (0..1). The downloaded body stays
+// solid and only the advancing tip fades out: a short, fixed share of the
+// track (capped on tiny fills), narrowed away as the bar completes so 100%
+// ends solid. The gradient is expressed in the indicator's own box, so it
 // follows the fill at any track width without measuring layout.
 func promptProgressFill(accent core.Color, fraction float32, rtl bool) (core.Color, []core.Gradient) {
 	f := min(max(fraction, 0), 1)
-	if f != f || f <= 0 {
+	if f != f || f <= 0 || f >= 1 {
 		return accent, nil
 	}
+	fadeTrack := float64(promptProgressTipFade)
+	if maxFade := float64(f) * (1 - promptProgressSolidShare); fadeTrack > maxFade {
+		fadeTrack = maxFade
+	}
+	if remaining := 1 - float64(f); remaining < promptProgressTipClose {
+		fadeTrack *= remaining / promptProgressTipClose
+	}
+	if fadeTrack <= 0 {
+		return accent, nil
+	}
+	fade := fadeTrack / float64(f) // share of the indicator's own box
 	type stop struct {
 		at    float64
 		alpha float64
 	}
-	// Stops from the advancing tip (0) back along the filled bar (1).
-	fade := float64(promptCometFadeShare)
-	if f > promptCometShare {
-		// The capsule takes promptCometShare of the track, so its fading
-		// front occupies promptCometFadeWidth of the track.
-		fade = float64(promptCometFadeWidth / f)
+	// Smoothstep samples from the advancing tip (0) back along the filled
+	// bar (1): the flattened ends of the curve soften the tip like a blurred
+	// edge instead of a straight linear ramp.
+	stops := []stop{
+		{0, 0},
+		{0.25 * fade, 0.15625},
+		{0.5 * fade, 0.5},
+		{0.75 * fade, 0.84375},
+		{fade, 1},
+		{1, 1},
 	}
-	stops := []stop{{0, 0}, {fade, 1}, {1, 1}}
 	// RTL reads the stops from the advancing tip on the left; LTR reverses
 	// them so the fade ends at the right-hand leading edge.
 	colors := make([]core.ColorStop, 0, len(stops))

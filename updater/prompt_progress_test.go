@@ -150,9 +150,10 @@ func TestPromptProgressStopsCometsWhenDeterminate(t *testing.T) {
 }
 
 // TestPromptProgressDeterminateFadesAtLeadingTip checks the determinate bar
-// keeps its downloaded body solid and softens the advancing tip: LTR fades
-// out at the right end of the fill, RTL at the left, with the muted fill
-// behind it.
+// keeps its downloaded body solid and softens only the advancing tip: LTR
+// fades out at the right end of the fill, RTL at the left, over the muted
+// fill behind it. The soft share of the track stays short, keeps most of a
+// tiny fill solid, and narrows again as the bar approaches completion.
 func TestPromptProgressDeterminateFadesAtLeadingTip(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -162,10 +163,14 @@ func TestPromptProgressDeterminateFadesAtLeadingTip(t *testing.T) {
 		last     uint8 // alpha at the gradient end (right)
 		fadeFrom float64
 	}{
-		{name: "ltr_short_fill", rtl: false, value: 45, first: 255, last: 0, fadeFrom: 1 - promptCometFadeShare},
-		{name: "ltr_full_fill", rtl: false, value: 80, first: 255, last: 0, fadeFrom: 1 - promptCometFadeWidth/0.80},
-		{name: "rtl_short_fill", rtl: true, value: 45, first: 0, last: 255, fadeFrom: promptCometFadeShare},
-		{name: "rtl_full_fill", rtl: true, value: 80, first: 0, last: 255, fadeFrom: promptCometFadeWidth / 0.80},
+		{name: "ltr_short_fill", rtl: false, value: 45, first: 255, last: 0, fadeFrom: 1 - promptProgressTipFade/0.45},
+		{name: "ltr_full_fill", rtl: false, value: 80, first: 255, last: 0, fadeFrom: 1 - promptProgressTipFade/0.80},
+		{name: "ltr_tiny_fill", rtl: false, value: 5, first: 255, last: 0, fadeFrom: promptProgressSolidShare},
+		{name: "ltr_near_full", rtl: false, value: 95, first: 255, last: 0, fadeFrom: 1 - promptProgressTipFade*(0.05/promptProgressTipClose)/0.95},
+		{name: "rtl_short_fill", rtl: true, value: 45, first: 0, last: 255, fadeFrom: promptProgressTipFade / 0.45},
+		{name: "rtl_full_fill", rtl: true, value: 80, first: 0, last: 255, fadeFrom: promptProgressTipFade / 0.80},
+		{name: "rtl_tiny_fill", rtl: true, value: 5, first: 0, last: 255, fadeFrom: 1 - promptProgressSolidShare},
+		{name: "rtl_near_full", rtl: true, value: 95, first: 0, last: 255, fadeFrom: promptProgressTipFade * (0.05 / promptProgressTipClose) / 0.95},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const trackWidth core.Points = 400
@@ -190,8 +195,8 @@ func TestPromptProgressDeterminateFadesAtLeadingTip(t *testing.T) {
 				}
 			}
 			paint := indicatorGradient(t, indicator)
-			if len(paint.Stops) < 2 || !(paint.X0 < paint.X1) {
-				t.Fatalf("determinate gradient = %+v, want a left-to-right gradient with stops", paint)
+			if len(paint.Stops) < 5 || !(paint.X0 < paint.X1) {
+				t.Fatalf("determinate gradient = %+v, want a left-to-right eased gradient", paint)
 			}
 			firstAlpha := uint8(paint.Stops[0].Color & 0xff)
 			lastAlpha := uint8(paint.Stops[len(paint.Stops)-1].Color & 0xff)
@@ -276,30 +281,31 @@ func TestPromptProgressDeterminateCapsuleMovesWithValue(t *testing.T) {
 		if math.Abs(float64(ind.Frame.Size.Width-trackWidth*0.8)) > 0.5 {
 			return false
 		}
-		return findFadeBoundary(indicatorGradient(t, ind).Stops, false) > firstFade+0.1
+		return findFadeBoundary(indicatorGradient(t, ind).Stops, false) > firstFade+0.05
 	})
 	if w := app.Find("updater.progress.bar").Children[0].Children[0].Frame.Size.Width; math.Abs(float64(w-trackWidth*0.8)) > 0.5 {
 		t.Fatalf("indicator width after value update = %v, want 80%% of %v", w, trackWidth)
 	}
 }
 
-// TestPromptProgressFillBoundaries checks short, full and invalid fills do
-// not paint an unnecessary gradient or go out of range.
+// TestPromptProgressFillBoundaries checks empty, invalid, complete and
+// in-progress fills: nothing fades at either end, while a filling bar keeps
+// the soft leading tip.
 func TestPromptProgressFillBoundaries(t *testing.T) {
 	accent := core.ColorAccent
-	for _, fraction := range []float32{0, -1, float32(math.NaN())} {
+	for _, fraction := range []float32{0, -1, float32(math.NaN()), 1} {
 		fill, gradients := promptProgressFill(accent, fraction, false)
 		if len(gradients) != 0 {
-			t.Fatalf("fraction %v gradients = %d, want none on an empty fill", fraction, len(gradients))
+			t.Fatalf("fraction %v gradients = %d, want none outside an active fill", fraction, len(gradients))
 		}
 		if fill != accent {
 			t.Fatalf("fraction %v fill = %+v, want the solid accent", fraction, fill)
 		}
 	}
-	for _, fraction := range []float32{0.05, 0.45, 0.58, 1} {
+	for _, fraction := range []float32{0.05, 0.45, 0.58, 0.95, 0.99} {
 		_, gradients := promptProgressFill(accent, fraction, false)
 		if len(gradients) != 1 {
-			t.Fatalf("fraction %v gradients = %d, want the leading capsule visible", fraction, len(gradients))
+			t.Fatalf("fraction %v gradients = %d, want the leading tip visible", fraction, len(gradients))
 		}
 	}
 	for _, tc := range []struct {
