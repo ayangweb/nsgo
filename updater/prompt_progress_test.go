@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -68,5 +69,30 @@ func TestPromptProgressStillUnderReduceMotion(t *testing.T) {
 	}
 	if indicator.Style.Animation.Keyframes != core.KeyframesPulse {
 		t.Fatalf("reduced-motion indicator animation = %+v, want a pulse", indicator.Style.Animation)
+	}
+}
+
+// TestUpdateWindowCheckingProgressAnimates mounts the real Checking window:
+// its progress animation must run on the window's tree, not on the app root's
+// tree, where an animated value the window draws never advances.
+func TestUpdateWindowCheckingProgressAnimates(t *testing.T) {
+	var root *core.Scope
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		root = cx
+		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
+	}, nsgotest.Environment(core.Environment{OS: core.OSLinux}),
+		nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterSelf, AutomaticChecks: true}))
+	app.Post(func() { openCheckingPrompt(root) })
+	app.WaitUntil(3*time.Second, func() bool { return len(app.Surfaces()) > 0 })
+	win := app.Surface("title:Software Update")
+	app.WaitUntil(3*time.Second, func() bool { return win.Exists("id:updater.progress.bar") })
+	indicator := func() *nsgotest.View {
+		return win.Find("id:updater.progress.bar").Children[0].Children[0]
+	}
+	start := indicator().Animated.TranslateX
+	app.FastForward(350 * time.Millisecond)
+	moved := indicator().Animated.TranslateX
+	if moved <= start+40 {
+		t.Fatalf("Checking window sweep moved from %v to %v, want it to move right", start, moved)
 	}
 }

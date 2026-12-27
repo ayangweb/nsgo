@@ -170,7 +170,7 @@ func (p *prompt) layout(cx *core.Scope) core.Node {
 	if release {
 		top.AlignItems = core.AlignStretch
 	}
-	row := core.View{Style: top, Children: []core.Node{p.iconTile(), p.body(v)}}
+	row := core.View{Style: top, Children: []core.Node{p.iconTile(), p.body(cx, v)}}
 	footer := p.footer(v)
 	return core.View{
 		Style:    core.Style{Direction: core.Column, FlexGrow: 1, FlexShrink: core.Shrink(1), MinHeight: core.Pt(0), Gap: 12},
@@ -210,7 +210,7 @@ func appInitial() string {
 	return "?"
 }
 
-func (p *prompt) body(v promptView) core.Node {
+func (p *prompt) body(cx *core.Scope, v promptView) core.Node {
 	s := core.Style{
 		Direction:  core.Column,
 		FlexGrow:   1,
@@ -245,7 +245,7 @@ func (p *prompt) body(v promptView) core.Node {
 			})
 		}
 	case promptChecking, promptInstalling:
-		children = append(children, p.progressBar(true, v.heading))
+		children = append(children, p.progressBar(cx, true, v.heading))
 	case promptDownloading:
 		children = append(children, core.Text{
 			TestID: "updater.progress.message",
@@ -258,7 +258,7 @@ func (p *prompt) body(v promptView) core.Node {
 			},
 			Style: promptTypeBody.Merge(core.Style{Color: core.ColorTextMuted}),
 		})
-		children = append(children, p.progressBar(false, v.heading))
+		children = append(children, p.progressBar(cx, false, v.heading))
 	case promptAvailable:
 		if v.notes != "" {
 			children = append(children, p.notesSection(v))
@@ -270,16 +270,16 @@ func (p *prompt) body(v promptView) core.Node {
 	return core.View{TestID: "updater.body", Style: s, Children: children}
 }
 
-func (p *prompt) progressBar(indeterminate bool, label string) core.Node {
+func (p *prompt) progressBar(cx *core.Scope, indeterminate bool, label string) core.Node {
 	if indeterminate {
 		return core.View{
 			Style:    core.Style{Padding: core.Edges{Top: 8}},
-			Children: []core.Node{promptProgress(p.cx, func() bool { return true }, func() float32 { return 0 }, label)},
+			Children: []core.Node{promptProgress(cx, func() bool { return true }, func() float32 { return 0 }, label)},
 		}
 	}
 	return core.View{
 		Style: core.Style{Padding: core.Edges{Top: 8}},
-		Children: []core.Node{promptProgress(p.cx,
+		Children: []core.Node{promptProgress(cx,
 			func() bool { return core.UpdaterStatus(p.cx).Total <= 0 },
 			func() float32 { return float32(core.UpdaterStatus(p.cx).Fraction() * 100) },
 			label)},
