@@ -25,6 +25,9 @@ func presentWith(cx *core.Scope, background bool, u Update, p *prompt) {
 	if p != nil && p.canceled {
 		return
 	}
+	if p == nil && busyPrompt() != nil {
+		return
+	}
 	if u.Shown {
 		return
 	}
@@ -123,7 +126,7 @@ func offer(cx *core.Scope, u Update, background bool) {
 // already opened, when there is one.
 func offerWith(cx *core.Scope, u Update, background bool, p *prompt) {
 	loadNotes(cx, u.Releases, func(notes []string) {
-		if cx.Disposed() || (p != nil && p.canceled) {
+		if cx.Disposed() || (p != nil && p.canceled) || (p == nil && busyPrompt() != nil) {
 			return
 		}
 		msgs := locales.For(cx)

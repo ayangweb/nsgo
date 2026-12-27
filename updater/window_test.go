@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,6 +138,53 @@ func TestUpdateWindowDownloadsAndRelaunches(t *testing.T) {
 	app.WaitUntil(5*time.Second, func() bool { return app.Restarts == 1 })
 	if len(app.Surfaces()) != 0 {
 		t.Fatalf("window stayed open after Relaunch: %d surfaces", len(app.Surfaces()))
+	}
+}
+
+// TestUpdateWindowRepeatedCheckKeepsActiveUpdate checks that asking for
+// updates again while a download runs, or while the window waits for
+// Relaunch, keeps that window instead of replacing it and discarding the
+// staged update.
+func TestUpdateWindowRepeatedCheckKeepsActiveUpdate(t *testing.T) {
+	app, root := startWindowApp(t, core.OSLinux, windowManifest())
+	var checks atomic.Int32
+	app.Update = func(bool) core.UpdateCheck {
+		checks.Add(1)
+		return windowOffer()
+	}
+	release := make(chan struct{})
+	app.DownloadUpdate = func(_ context.Context, _ core.UpdateCheck, progress func(loaded, total int64)) error {
+		progress(400000, 1000000)
+		<-release
+		return nil
+	}
+	checkForUpdates(app, root)
+	win := app.Surface("title:" + windowTitle)
+	win.Press("id:updater.button.install")
+	app.WaitUntil(5*time.Second, func() bool { return win.Exists("id:updater.progress.message") })
+
+	checkForUpdates(app, root)
+	checkQuietly(app, root)
+	if got := checks.Load(); got != 1 {
+		t.Fatalf("checks while downloading = %d, want the active update kept without a new check", got)
+	}
+	if len(app.Surfaces()) != 1 || !win.Exists("id:updater.progress.message") || !win.Exists("id:updater.button.cancel") {
+		t.Fatalf("a repeated check replaced the active downloading window")
+	}
+
+	close(release)
+	app.WaitUntil(5*time.Second, func() bool { return win.Exists("id:updater.button.relaunch") })
+	app.WaitUntil(5*time.Second, func() bool { return !root.UpdateActive() })
+	if len(app.Installs) != 1 {
+		t.Fatalf("installs = %+v, want the downloaded package installed", app.Installs)
+	}
+
+	checkForUpdates(app, root)
+	if got := checks.Load(); got != 1 {
+		t.Fatalf("checks while waiting for Relaunch = %d, want the Ready window kept", got)
+	}
+	if len(app.Surfaces()) != 1 || !win.Exists("id:updater.button.relaunch") || !strings.Contains(strings.Join(win.Texts(), "\n"), "Ready to Relaunch") {
+		t.Fatalf("a repeated check replaced the Ready to Relaunch window")
 	}
 }
 

@@ -78,19 +78,53 @@ func forgetPrompt(p *prompt) {
 	promptsMu.Unlock()
 }
 
+// busy reports whether p is showing an update that a new check must leave
+// alone: a download or install in progress, or an installed update waiting
+// for Relaunch.
+func (p *prompt) busy() bool {
+	if p == nil || p.canceled || p.disposed || p.win == nil || p.win.Closed() {
+		return false
+	}
+	switch p.view.GetUntracked().kind {
+	case promptDownloading, promptInstalling, promptReady:
+		return true
+	}
+	return false
+}
+
+// busyPrompt returns the open prompt showing a download, install or waiting
+// relaunch, if there is one.
+func busyPrompt() *prompt {
+	promptsMu.Lock()
+	open := make([]*prompt, 0, len(prompts))
+	for _, p := range prompts {
+		open = append(open, p)
+	}
+	promptsMu.Unlock()
+	for _, p := range open {
+		if p.busy() {
+			return p
+		}
+	}
+	return nil
+}
+
 // promptWindowClosed marks the prompt showing win as closed by the user or
 // the system.
-func promptWindowClosed(key any, win *core.Window) {
+func promptWindowClosed(win *core.Window) {
 	promptsMu.Lock()
-	p := prompts[key]
-	if p == nil || p.win != win {
-		promptsMu.Unlock()
-		return
+	var closed []*prompt
+	for key, p := range prompts {
+		if p.win == win {
+			delete(prompts, key)
+			closed = append(closed, p)
+		}
 	}
-	delete(prompts, key)
 	promptsMu.Unlock()
-	p.canceled = true
-	p.disposeScope()
+	for _, p := range closed {
+		p.canceled = true
+		p.disposeScope()
+	}
 }
 
 // openCheckingPrompt opens the update window in its checking state for a
@@ -150,7 +184,7 @@ func openPrompt(cx *core.Scope, msgs locales.Messages, v promptView, u Update) *
 	// OpenWindow may hand back a window an earlier prompt opened without
 	// this prompt knowing it, focusing it on the way; retire that prompt.
 	adoptWindow(p)
-	win.OnClose(cx, func() { promptWindowClosed(key, win) })
+	win.OnClose(cx, func() { promptWindowClosed(win) })
 	setPrompt(p)
 	return p
 }

@@ -31,9 +31,15 @@ import (
 // the app has no windows): on Linux, Windows and direct Android and macOS
 // the window installs the signed package after confirmation, on Google Play
 // its native update flow runs, elsewhere it offers to open the newer
-// version's page, says the app is up to date, or says the check failed. An
-// app that presents updates itself uses Find and UpdaterStatus instead.
+// version's page, says the app is up to date, or says the check failed. A
+// download, install or an installed update waiting for Relaunch keeps its
+// window, which Check brings forward instead of checking again. An app that
+// presents updates itself uses Find and UpdaterStatus instead.
 func Check(cx *core.Scope) {
+	if p := busyPrompt(); p != nil {
+		p.show(true)
+		return
+	}
 	if p := openCheckingPrompt(cx); p != nil {
 		Find(cx, false, func(u Update) { presentWith(cx, false, u, p) })
 		return
@@ -129,8 +135,8 @@ func Find(cx *core.Scope, background bool, done func(Update)) {
 					logging.Errorf("updater: %v", err)
 				}
 			}
-			if c.Err == nil && c.Version == "" && !c.Restart && c.Managed != ManagedDevelopment && c.Managed != ManagedChannel && c.Managed != ManagedStore && !cx.UpdateActive() {
-				// The running version is the newest, so a package staged for an earlier update has been installed or is out of date. One still downloading or installing stays.
+			if c.Err == nil && c.Version == "" && !c.Restart && c.Managed != ManagedDevelopment && c.Managed != ManagedChannel && c.Managed != ManagedStore && !cx.UpdateActive() && busyPrompt() == nil {
+				// The running version is the newest, so a package staged for an earlier update has been installed or is out of date. One still downloading, installing or waiting for Relaunch stays.
 				discardStaged(cx)
 			}
 		}
@@ -287,6 +293,9 @@ func installed(path string) {
 
 // check finds an update and shows what it found, which answered, if any, hears first.
 func check(cx *core.Scope, background bool, answered func(Update)) {
+	if background && busyPrompt() != nil {
+		return
+	}
 	Find(cx, background, func(u Update) {
 		if answered != nil {
 			answered(u)
