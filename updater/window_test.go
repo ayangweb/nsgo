@@ -101,6 +101,26 @@ func TestUpdateWindowOffersInstallWithNotes(t *testing.T) {
 	}
 }
 
+func TestUpdateWindowNotesRenderMarkdownAndOpenLinks(t *testing.T) {
+	app, root := startWindowApp(t, core.OSLinux, windowManifest())
+	offer := windowOffer()
+	offer.Releases[0].Notes[0].Text = "## What is new\n\n[Open the guide](https://example.com/guide)\n\n- **Important** item\n\n| Name | Value |\n| --- | --- |\n| One | Two |\n\n`code`"
+	app.Update = func(bool) core.UpdateCheck { return offer }
+	checkQuietly(app, root)
+	win := app.Surface("title:" + windowTitle)
+	texts := strings.Join(win.Texts(), "\n")
+	for _, want := range []string{"What is new", "Open the guide", "Important item", "One", "Two", "code"} {
+		if !strings.Contains(texts, want) {
+			t.Errorf("window texts missing %q:\n%s", want, texts)
+		}
+	}
+	win.Press("text:Open the guide")
+	app.Settle()
+	if got := app.OpenedURLs; len(got) != 1 || got[0] != "https://example.com/guide" {
+		t.Fatalf("opened URLs = %q, want the release notes link", got)
+	}
+}
+
 func TestUpdateWindowDownloadsAndRelaunches(t *testing.T) {
 	app, root := startWindowApp(t, core.OSLinux, windowManifest())
 	app.Update = func(bool) core.UpdateCheck { return windowOffer() }

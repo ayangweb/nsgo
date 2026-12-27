@@ -261,7 +261,7 @@ func (p *prompt) body(cx *core.Scope, v promptView) core.Node {
 		children = append(children, p.progressBar(cx, false, v.heading))
 	case promptAvailable:
 		if v.notes != "" {
-			children = append(children, p.notesSection(v))
+			children = append(children, p.notesSection(cx, v))
 		}
 		if v.canAutoDownload {
 			children = append(children, p.automaticCheckbox())
@@ -319,13 +319,13 @@ func byteCount(n int64) string {
 	return ""
 }
 
-func (p *prompt) notesSection(v promptView) core.Node {
+func (p *prompt) notesSection(cx *core.Scope, v promptView) core.Node {
 	heading := core.Text{
 		TestID:  "updater.notes.label",
 		Content: p.msgs.ReleaseNotes(),
 		Style:   promptTypeCaption.Merge(core.Style{FontWeight: core.FontWeightSemibold, Color: core.ColorTextMuted}),
 	}
-	scroll := promptScroll("updater.notes.scroll", promptNotesText(v.notes))
+	scroll := promptScroll("updater.notes.scroll", promptNotesText(cx, v.notes))
 	box := core.View{
 		TestID: "updater.notes",
 		Style: core.Style{
