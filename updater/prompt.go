@@ -234,7 +234,11 @@ func (p *prompt) fit(v promptView) {
 	} else if chromeW <= 0 && chromeH <= 0 {
 		chromeH = p.titleBarHeight()
 	}
-	frame := core.WindowFrame{Width: w + chromeW, Height: h + chromeH}
+	frame := core.WindowFrame{
+		Width:    w + chromeW,
+		Height:   h + chromeH,
+		Animated: p.win.Visible() && !core.Untracked(p.cx, p.cx.Env().ReduceMotion),
+	}
 	if f.Move {
 		frame.Move = true
 		frame.X = f.X + (f.Width-frame.Width)/2
