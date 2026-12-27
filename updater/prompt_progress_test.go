@@ -13,8 +13,9 @@ import (
 )
 
 // TestPromptProgressSweepsIndeterminate checks that an unknown-extent bar
-// shows a moving segment across the whole track rather than an empty bar or
-// a segment that slides out of sight.
+// mirrors Sparkle's native indeterminate progress: a fading-tail capsule
+// sweeps one way while its mirrored partner waits offscreen, then they trade
+// places across the whole track.
 func TestPromptProgressSweepsIndeterminate(t *testing.T) {
 	for _, rtl := range []bool{false, true} {
 		name := "ltr"
@@ -28,29 +29,121 @@ func TestPromptProgressSweepsIndeterminate(t *testing.T) {
 					promptProgressBar{indeterminate: func() bool { return true }, value: func() float32 { return 0 }, label: "Checking"}.render(cx),
 				}}
 			}, nsgotest.Environment(core.Environment{OS: core.OSLinux, RTL: rtl}))
-			bar := func() *nsgotest.View { return app.Find("updater.progress.bar") }
-			x := func() core.Points {
-				indicator := bar().Children[0].Children[0]
-				if math.Abs(float64(indicator.Frame.Size.Width-trackWidth*0.3)) > 0.5 {
-					t.Fatalf("indicator width = %v, want 30%% of the track", indicator.Frame.Size.Width)
-				}
-				return indicator.Animated.TranslateX
+			bar := app.Find("updater.progress.bar")
+			if w := bar.Children[0].Children[0].Frame.Size.Width; math.Abs(float64(w-trackWidth)) > 0.5 {
+				t.Fatalf("indeterminate indicator width = %v, want the full track %v", w, trackWidth)
 			}
-			start := x()
+			forward := app.Find("updater.progress.comet.forward")
+			backward := app.Find("updater.progress.comet.backward")
+			if forward == nil || backward == nil {
+				t.Fatalf("missing comet layers: forward=%v backward=%v", forward != nil, backward != nil)
+			}
+			wantComet := trackWidth * promptCometShare
+			for name, layer := range map[string]*nsgotest.View{"forward": forward, "backward": backward} {
+				if math.Abs(float64(layer.Frame.Size.Width-wantComet)) > 0.5 {
+					t.Fatalf("%s comet width = %v, want %v", name, layer.Frame.Size.Width, wantComet)
+				}
+			}
+			assertCometGradient(t, forward, true)
+			assertCometGradient(t, backward, false)
+
+			startForward, startBackward := forward.Animated.TranslateX, backward.Animated.TranslateX
 			app.FastForward(350 * time.Millisecond)
-			moved := x()
+			forwardX, backwardX := forward.Animated.TranslateX, backward.Animated.TranslateX
 			if rtl {
-				if moved >= start-40 {
-					t.Fatalf("RTL sweep moved from %v to %v, want it to move left", start, moved)
+				if backwardX >= startBackward-40 {
+					t.Fatalf("RTL backward sweep moved from %v to %v, want it to move left", startBackward, backwardX)
 				}
-			} else if moved <= start+40 {
-				t.Fatalf("LTR sweep moved from %v to %v, want it to move right", start, moved)
+				if math.Abs(float64(forwardX-startForward)) > 1 {
+					t.Fatalf("RTL forward comet moved from %v to %v while it should wait offscreen", startForward, forwardX)
+				}
+			} else {
+				if forwardX <= startForward+40 {
+					t.Fatalf("LTR forward sweep moved from %v to %v, want it to move right", startForward, forwardX)
+				}
+				if math.Abs(float64(backwardX-startBackward)) > 1 {
+					t.Fatalf("LTR backward comet moved from %v to %v while it should wait offscreen", startBackward, backwardX)
+				}
 			}
-			app.FastForward(1050 * time.Millisecond)
-			if end := x(); end < -trackWidth*0.3-1 || end > trackWidth+1 {
-				t.Fatalf("sweep left the track at %v (track %v)", end, trackWidth)
+
+			// Once the first sweep ends, the mirrored comet takes its turn.
+			app.FastForward(promptCometSweep)
+			forwardX, backwardX = forward.Animated.TranslateX, backward.Animated.TranslateX
+			if rtl {
+				if forwardX <= startForward+40 {
+					t.Fatalf("RTL forward sweep moved from %v to %v, want it to move right", startForward, forwardX)
+				}
+				if math.Abs(float64(backwardX-(-wantComet))) > 1 {
+					t.Fatalf("RTL backward comet ended at %v, want it parked offscreen at %v", backwardX, -wantComet)
+				}
+			} else {
+				if backwardX >= startBackward-40 {
+					t.Fatalf("LTR backward sweep moved from %v to %v, want it to move left", startBackward, backwardX)
+				}
+				if math.Abs(float64(forwardX-trackWidth)) > 1 {
+					t.Fatalf("LTR forward comet ended at %v, want it parked offscreen at %v", forwardX, trackWidth)
+				}
 			}
 		})
+	}
+}
+
+// assertCometGradient checks the comet fades behind its leading edge: the
+// rightward sweep starts transparent on the left and ends solid on the right,
+// and the leftward sweep the other way around.
+func assertCometGradient(t *testing.T, comet *nsgotest.View, rightward bool) {
+	t.Helper()
+	if comet.Style.Effects == nil || len(comet.Style.Effects.Gradients) != 1 {
+		t.Fatalf("comet effects = %+v, want one gradient", comet.Style.Effects)
+	}
+	paint := comet.Style.Effects.Gradients[0]
+	if len(paint.Stops) < 2 || !(paint.X0 < paint.X1) {
+		t.Fatalf("comet gradient = %+v, want a left-to-right gradient with stops", paint)
+	}
+	firstAlpha, lastAlpha := paint.Stops[0].Color&0xff, paint.Stops[len(paint.Stops)-1].Color&0xff
+	if rightward {
+		if firstAlpha > 8 || lastAlpha < 247 {
+			t.Fatalf("rightward comet alpha = %d→%d, want transparent→opaque", firstAlpha, lastAlpha)
+		}
+	} else {
+		if firstAlpha < 247 || lastAlpha > 8 {
+			t.Fatalf("leftward comet alpha = %d→%d, want opaque→transparent", firstAlpha, lastAlpha)
+		}
+	}
+}
+
+// TestPromptProgressStopsCometsWhenDeterminate checks the indeterminate
+// sweep is removed once the total is known, so a download never keeps the
+// animation layers running behind a determinate fill.
+func TestPromptProgressStopsCometsWhenDeterminate(t *testing.T) {
+	var indeterminate *core.Signal[bool]
+	var value *core.Signal[float32]
+	const trackWidth core.Points = 400
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		indeterminate = core.NewSignal(cx, true)
+		value = core.NewSignal(cx, float32(0))
+		return core.View{Style: core.Style{Width: core.Pt(trackWidth)}, Children: []core.Node{
+			promptProgressBar{
+				indeterminate: func() bool { return indeterminate.Get() },
+				value:         func() float32 { return value.Get() },
+				label:         "Downloading",
+			}.render(cx),
+		}}
+	})
+	if !app.Exists("updater.progress.comet.forward") {
+		t.Fatal("indeterminate bar has no comet layer")
+	}
+	app.Post(func() {
+		indeterminate.Set(false)
+		value.Set(45)
+	})
+	app.WaitUntil(time.Second, func() bool { return !app.Exists("updater.progress.comet.forward") })
+	indicator := app.Find("updater.progress.bar").Children[0].Children[0]
+	if w := indicator.Frame.Size.Width; math.Abs(float64(w-trackWidth*0.45)) > 0.5 {
+		t.Fatalf("determinate indicator width = %v, want 45%% of %v", w, trackWidth)
+	}
+	if indicator.Style.Background == 0 {
+		t.Fatal("determinate indicator has no fill")
 	}
 }
 
@@ -86,12 +179,12 @@ func TestUpdateWindowCheckingProgressAnimates(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return len(app.Surfaces()) > 0 })
 	win := app.Surface("title:Software Update")
 	app.WaitUntil(3*time.Second, func() bool { return win.Exists("id:updater.progress.bar") })
-	indicator := func() *nsgotest.View {
-		return win.Find("id:updater.progress.bar").Children[0].Children[0]
+	comet := func() *nsgotest.View {
+		return win.Find("id:updater.progress.comet.forward")
 	}
-	start := indicator().Animated.TranslateX
+	start := comet().Animated.TranslateX
 	app.FastForward(350 * time.Millisecond)
-	moved := indicator().Animated.TranslateX
+	moved := comet().Animated.TranslateX
 	if moved <= start+40 {
 		t.Fatalf("Checking window sweep moved from %v to %v, want it to move right", start, moved)
 	}

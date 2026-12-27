@@ -130,59 +130,73 @@ func promptProgress(cx *core.Scope, indeterminate func() bool, value func() floa
 }
 
 // promptProgressBar draws base.Progress with the look of a compact desktop
-// progress bar and a segment sweeping across it while its extent is unknown.
+// progress bar. While its extent is unknown it follows Sparkle's native
+// indeterminate NSProgressIndicator: a capsule with a solid leading edge and
+// a fading trailing gradient sweeping back and forth across the track.
 type promptProgressBar struct {
 	indeterminate func() bool
 	value         func() float32
 	label         string
 }
 
+const (
+	promptProgressHeight core.Points = 6
+	// promptCometShare is the fraction of the track the moving capsule spans;
+	// promptCometFadeShare is its transparent tail, leaving the leading half
+	// solid as AppKit's bar progress indicator draws it.
+	promptCometShare     = 0.58
+	promptCometFadeShare = 0.52
+	promptCometSweep     = 950 * time.Millisecond
+)
+
 func (p promptProgressBar) render(cx *core.Scope) core.Node {
-	const (
-		height      core.Points = 6
-		sweepShare              = 0.3
-		sweepPeriod             = 1400 * time.Millisecond
-	)
-	bar := core.Style{CornerRadius: promptRadiusFull, Background: core.ColorAccent}
 	env := cx.Env()
 	still := core.Untracked(cx, env.ReduceMotion)
-	// trackWidth places the sweep across the measured track; sweep runs 0 to 1
-	// over and over, so the segment crosses the whole bar like MyGo's.
 	trackWidth := core.NewSignal(cx, core.Points(0))
-	sweep := core.NewAnimatedValue(cx, 0)
-	if p.indeterminate != nil && !still {
-		cx.StartAnimation(core.ValueKeyframes(sweep,
-			core.KeyframeTiming{Duration: sweepPeriod, Iterations: core.Forever},
-			core.Stops(0, 1)...), nil)
+	accent := core.ColorAccent
+	detTransition := core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionLayout}
+	determinateStyle := func() core.Style {
+		return core.Style{
+			Height:       core.Pt(promptProgressHeight),
+			Position:     core.Relative,
+			CornerRadius: promptRadiusFull,
+			Background:   accent,
+			Transition:   detTransition,
+		}
 	}
 	var indicatorStyle core.Style
 	var indicatorStyleFunc func() core.Style
+	var children []core.Node
 	if p.indeterminate == nil {
-		indicatorStyle = bar.Merge(core.Style{Height: core.Pt(height), Transition: core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionLayout}})
+		indicatorStyle = determinateStyle()
 	} else {
-		indicatorStyle = bar.Merge(core.Style{Height: core.Pt(height)})
 		indicatorStyleFunc = func() core.Style {
 			if !p.indeterminate() {
-				return core.Style{Transition: core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionLayout}}
+				return determinateStyle()
 			}
 			if still {
-				return core.Style{Width: core.Pct(100), Height: core.Pt(height), Animation: core.KeyframeAnimation{Keyframes: core.KeyframesPulse}}
-			}
-			w := float64(trackWidth.Get())
-			share := sweepShare * w
-			from, to := -share, w
-			if env.RTL() {
-				// A right-to-left bar fills from the right, so its sweep goes the other way.
-				from, to = w, -share
+				return core.Style{
+					Width:        core.Pct(100),
+					Height:       core.Pt(promptProgressHeight),
+					Position:     core.Relative,
+					CornerRadius: promptRadiusFull,
+					Background:   accent,
+					Animation:    core.KeyframeAnimation{Keyframes: core.KeyframesPulse},
+				}
 			}
 			return core.Style{
-				Width:  core.Pct(sweepShare * 100),
-				Height: core.Pt(height),
-				Animated: &core.AnimatedStyle{TranslateX: core.Interpolate(sweep, core.Interpolation{
-					Input:  []float64{0, 1},
-					Output: []float64{from, to},
-				})},
+				Width:    core.Pct(100),
+				Height:   core.Pt(promptProgressHeight),
+				Position: core.Relative,
 			}
+		}
+		if !still {
+			children = append(children, core.Show{
+				When: p.indeterminate,
+				Then: func(scope *core.Scope) core.Node {
+					return promptCometTrack(scope, trackWidth, env.RTL(), accent)
+				},
+			})
 		}
 	}
 	return base.Progress{
@@ -190,11 +204,91 @@ func (p promptProgressBar) render(cx *core.Scope) core.Node {
 		Indeterminate:      p.indeterminate,
 		Label:              p.label,
 		TestID:             "updater.progress.bar",
-		Style:              core.Style{Width: core.Pct(100)},
+		Style:              core.Style{Width: core.Pct(100), Position: core.Relative},
 		OnLayout:           func(b core.Bounds) { trackWidth.Set(b.Size.Width) },
-		TrackStyle:         core.Style{Height: core.Pt(height), CornerRadius: promptRadiusFull, Background: core.ColorText.Faded(0.12), Overflow: core.Hidden},
+		TrackStyle:         core.Style{Height: core.Pt(promptProgressHeight), CornerRadius: promptRadiusFull, Background: core.ColorText.Faded(0.12), Overflow: core.Hidden},
 		IndicatorStyleFunc: indicatorStyleFunc,
 		IndicatorStyle:     indicatorStyle,
+		Children:           children,
+	}
+}
+
+// promptCometTrack overlays the two mirrored sweeps of the indeterminate bar.
+// They start together on a 2×sweep cycle: the first crosses the track while
+// the second waits offscreen, then they trade places. Each capsule moves only
+// by a compositor transform over a static gradient, so the animation does not
+// repaint the window or run blur filters every frame.
+func promptCometTrack(cx *core.Scope, trackWidth *core.Signal[core.Points], rtl bool, accent core.Color) core.Node {
+	first, second := true, false
+	if rtl {
+		first, second = second, first
+	}
+	return core.View{
+		Style: core.Style{
+			Position:     core.Absolute,
+			Left:         core.Pt(0),
+			Top:          core.Pt(0),
+			Width:        core.Pct(100),
+			Height:       core.Pt(promptProgressHeight),
+			CornerRadius: promptRadiusFull,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			promptComet(cx, trackWidth, accent, true, first),
+			promptComet(cx, trackWidth, accent, false, second),
+		},
+	}
+}
+
+func promptComet(cx *core.Scope, trackWidth *core.Signal[core.Points], accent core.Color, rightward, sweepFirst bool) core.Node {
+	pos := core.NewAnimatedValue(cx, 0)
+	step := core.Timing(pos, 1, core.TimingConfig{Duration: promptCometSweep, Easing: core.BezierEasing(core.EaseInOut)})
+	hold := core.Delay(promptCometSweep)
+	cycle := core.Sequence(step, hold)
+	if !sweepFirst {
+		cycle = core.Sequence(hold, step)
+	}
+	cx.StartAnimation(core.Loop(cycle, 0), nil)
+
+	tail := accent.Faded(0)
+	stops := []core.ColorStop{
+		{Color: accent, At: core.Pct(0)},
+		{Color: accent, At: core.Pct((1 - promptCometFadeShare) * 100)},
+		{Color: tail, At: core.Pct(100)},
+	}
+	testID := "updater.progress.comet.backward"
+	if rightward {
+		testID = "updater.progress.comet.forward"
+		stops = []core.ColorStop{
+			{Color: tail, At: core.Pct(0)},
+			{Color: accent, At: core.Pct(promptCometFadeShare * 100)},
+			{Color: accent, At: core.Pct(100)},
+		}
+	}
+	gradient := core.Gradient{Kind: core.GradientLinear, Angle: 90, Stops: stops}
+	return core.View{
+		TestID: testID,
+		Style: core.Style{
+			Width:        core.Pct(promptCometShare * 100),
+			Height:       core.Pct(100),
+			Position:     core.Absolute,
+			Left:         core.Pt(0),
+			Top:          core.Pt(0),
+			CornerRadius: promptRadiusFull,
+			Gradients:    []core.Gradient{gradient},
+		},
+		StyleFunc: func() core.Style {
+			w := float64(trackWidth.Get())
+			sprite := w * promptCometShare
+			from, to := -sprite, w
+			if !rightward {
+				from, to = w, -sprite
+			}
+			return core.Style{Animated: &core.AnimatedStyle{TranslateX: core.Interpolate(pos, core.Interpolation{
+				Input:  []float64{0, 1},
+				Output: []float64{from, to},
+			})}}
+		},
 	}
 }
 
