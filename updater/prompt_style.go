@@ -133,9 +133,8 @@ func promptProgress(cx *core.Scope, indeterminate func() bool, value func() floa
 // progress bar. While its extent is unknown it follows Sparkle's native
 // indeterminate NSProgressIndicator: a capsule with a solid leading edge and
 // a fading trailing gradient sweeping back and forth across the track. Once
-// the extent is known, the downloaded body stays solid and only a short,
-// eased fade softens its advancing tip, over a muted fill that keeps the
-// downloaded share readable through the fade.
+// the extent is known, the downloaded share is a solid accent fill like
+// Sparkle's native determinate NSProgressIndicator.
 type promptProgressBar struct {
 	indeterminate func() bool
 	value         func() float32
@@ -150,18 +149,6 @@ const (
 	promptCometShare     = 0.58
 	promptCometFadeShare = 0.52
 	promptCometSweep     = 950 * time.Millisecond
-	// promptProgressTipFade is the share of the track the soft leading edge
-	// spans while a determinate bar is filling. Keeping it to a small fixed
-	// share reads as a blurred tip rather than a second, fading segment.
-	promptProgressTipFade = 0.08
-	// promptProgressTipClose is the share of the track before completion over
-	// which the soft tip narrows away, so a finished bar ends solid.
-	promptProgressTipClose = 0.12
-	// promptProgressSolidShare keeps most of even a very short fill solid.
-	promptProgressSolidShare = 0.55
-	// promptProgressTrailOpacity is the muted fill behind the soft tip, so
-	// the downloaded extent stays visible through the fade.
-	promptProgressTrailOpacity = 0.45
 )
 
 func (p promptProgressBar) render(cx *core.Scope) core.Node {
@@ -171,13 +158,11 @@ func (p promptProgressBar) render(cx *core.Scope) core.Node {
 	accent := core.ColorAccent
 	detTransition := core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionLayout}
 	determinateStyle := func() core.Style {
-		fill, gradients := promptProgressFill(accent, promptProgressValue(p.value), env.RTL())
 		return core.Style{
 			Height:       core.Pt(promptProgressHeight),
 			Position:     core.Relative,
 			CornerRadius: promptRadiusFull,
-			Background:   fill,
-			Gradients:    gradients,
+			Background:   accent,
 			Transition:   detTransition,
 		}
 	}
@@ -221,82 +206,6 @@ func (p promptProgressBar) render(cx *core.Scope) core.Node {
 		IndicatorStyleFunc: indicatorStyleFunc,
 		Children:           children,
 	}
-}
-
-// promptProgressValue reads a percentage for the fill, clamping NaN and
-// out-of-range values the way base.Progress does.
-func promptProgressValue(value func() float32) float32 {
-	if value == nil {
-		return 0
-	}
-	v := value()
-	if v != v || v <= 0 {
-		return 0
-	}
-	if v >= 100 {
-		return 1
-	}
-	return v / 100
-}
-
-// promptProgressFill returns the muted fill and the eased leading fade for
-// a determinate bar filled to fraction (0..1). The downloaded body stays
-// solid and only the advancing tip fades out: a short, fixed share of the
-// track (capped on tiny fills), narrowed away as the bar completes so 100%
-// ends solid. The gradient is expressed in the indicator's own box, so it
-// follows the fill at any track width without measuring layout.
-func promptProgressFill(accent core.Color, fraction float32, rtl bool) (core.Color, []core.Gradient) {
-	f := min(max(fraction, 0), 1)
-	if f != f || f <= 0 || f >= 1 {
-		return accent, nil
-	}
-	fadeTrack := float64(promptProgressTipFade)
-	if maxFade := float64(f) * (1 - promptProgressSolidShare); fadeTrack > maxFade {
-		fadeTrack = maxFade
-	}
-	if remaining := 1 - float64(f); remaining < promptProgressTipClose {
-		fadeTrack *= remaining / promptProgressTipClose
-	}
-	if fadeTrack <= 0 {
-		return accent, nil
-	}
-	fade := fadeTrack / float64(f) // share of the indicator's own box
-	type stop struct {
-		at    float64
-		alpha float64
-	}
-	// Smoothstep samples from the advancing tip (0) back along the filled
-	// bar (1): the flattened ends of the curve soften the tip like a blurred
-	// edge instead of a straight linear ramp.
-	stops := []stop{
-		{0, 0},
-		{0.25 * fade, 0.15625},
-		{0.5 * fade, 0.5},
-		{0.75 * fade, 0.84375},
-		{fade, 1},
-		{1, 1},
-	}
-	// RTL reads the stops from the advancing tip on the left; LTR reverses
-	// them so the fade ends at the right-hand leading edge.
-	colors := make([]core.ColorStop, 0, len(stops))
-	for i := range stops {
-		st := stops[i]
-		at := st.at
-		if !rtl {
-			st = stops[len(stops)-1-i]
-			at = 1 - st.at
-		}
-		color := accent
-		if st.alpha < 1 {
-			color = accent.Faded(float32(st.alpha))
-		}
-		colors = append(colors, core.ColorStop{Color: color, At: core.Pct(float32(at * 100))})
-	}
-	return accent.Faded(promptProgressTrailOpacity), []core.Gradient{{
-		Kind:  core.GradientLinear,
-		Angle: 90,
-		Stops: colors,
-	}}
 }
 
 // promptCometTrack overlays the two mirrored sweeps of the indeterminate bar.

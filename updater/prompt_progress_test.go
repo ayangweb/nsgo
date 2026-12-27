@@ -4,13 +4,11 @@ package updater
 
 import (
 	"math"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -149,28 +147,20 @@ func TestPromptProgressStopsCometsWhenDeterminate(t *testing.T) {
 	}
 }
 
-// TestPromptProgressDeterminateFadesAtLeadingTip checks the determinate bar
-// keeps its downloaded body solid and softens only the advancing tip: LTR
-// fades out at the right end of the fill, RTL at the left, over the muted
-// fill behind it. The soft share of the track stays short, keeps most of a
-// tiny fill solid, and narrows again as the bar approaches completion.
-func TestPromptProgressDeterminateFadesAtLeadingTip(t *testing.T) {
+// TestPromptProgressDeterminateIsSolid checks a download with a known total
+// paints a solid accent fill like Sparkle's native progress bar: no leading
+// gradient, muted fill or zero-width edge in either writing direction.
+func TestPromptProgressDeterminateIsSolid(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		rtl      bool
-		value    float32
-		first    uint8 // alpha at the gradient start (left)
-		last     uint8 // alpha at the gradient end (right)
-		fadeFrom float64
+		name  string
+		rtl   bool
+		value float32
 	}{
-		{name: "ltr_short_fill", rtl: false, value: 45, first: 255, last: 0, fadeFrom: 1 - promptProgressTipFade/0.45},
-		{name: "ltr_full_fill", rtl: false, value: 80, first: 255, last: 0, fadeFrom: 1 - promptProgressTipFade/0.80},
-		{name: "ltr_tiny_fill", rtl: false, value: 5, first: 255, last: 0, fadeFrom: promptProgressSolidShare},
-		{name: "ltr_near_full", rtl: false, value: 95, first: 255, last: 0, fadeFrom: 1 - promptProgressTipFade*(0.05/promptProgressTipClose)/0.95},
-		{name: "rtl_short_fill", rtl: true, value: 45, first: 0, last: 255, fadeFrom: promptProgressTipFade / 0.45},
-		{name: "rtl_full_fill", rtl: true, value: 80, first: 0, last: 255, fadeFrom: promptProgressTipFade / 0.80},
-		{name: "rtl_tiny_fill", rtl: true, value: 5, first: 0, last: 255, fadeFrom: 1 - promptProgressSolidShare},
-		{name: "rtl_near_full", rtl: true, value: 95, first: 0, last: 255, fadeFrom: promptProgressTipFade * (0.05 / promptProgressTipClose) / 0.95},
+		{name: "ltr_short", value: 5},
+		{name: "ltr_middle", value: 45},
+		{name: "ltr_full", value: 100},
+		{name: "rtl_middle", rtl: true, value: 45},
+		{name: "rtl_full", rtl: true, value: 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const trackWidth core.Points = 400
@@ -183,81 +173,29 @@ func TestPromptProgressDeterminateFadesAtLeadingTip(t *testing.T) {
 					}.render(cx),
 				}}
 			}, nsgotest.Environment(core.Environment{OS: core.OSLinux, RTL: tc.rtl}))
-			bar := app.Find("updater.progress.bar")
-			indicator := bar.Children[0].Children[0]
+			indicator := app.Find("updater.progress.bar").Children[0].Children[0]
 			wantWidth := trackWidth * core.Points(tc.value) / 100
 			if math.Abs(float64(indicator.Frame.Size.Width-wantWidth)) > 0.5 {
 				t.Fatalf("indicator width = %v, want %v", indicator.Frame.Size.Width, wantWidth)
 			}
 			if tc.rtl {
 				if x := indicator.Frame.Origin.X; math.Abs(float64(x-(trackWidth-wantWidth))) > 0.5 {
-					t.Fatalf("RTL indicator x = %v, want %v (leading edge at the left)", x, trackWidth-wantWidth)
+					t.Fatalf("RTL indicator x = %v, want %v", x, trackWidth-wantWidth)
 				}
 			}
-			paint := indicatorGradient(t, indicator)
-			if len(paint.Stops) < 5 || !(paint.X0 < paint.X1) {
-				t.Fatalf("determinate gradient = %+v, want a left-to-right eased gradient", paint)
+			if alpha := indicator.Style.Background & 0xff; alpha != 0xff {
+				t.Fatalf("determinate fill = %#x with alpha %d, want an opaque accent fill", indicator.Style.Background, alpha)
 			}
-			firstAlpha := uint8(paint.Stops[0].Color & 0xff)
-			lastAlpha := uint8(paint.Stops[len(paint.Stops)-1].Color & 0xff)
-			if diff := int(firstAlpha) - int(tc.first); diff < -12 || diff > 12 {
-				t.Fatalf("gradient start alpha = %d, want about %d", firstAlpha, tc.first)
-			}
-			if diff := int(lastAlpha) - int(tc.last); diff < -12 || diff > 12 {
-				t.Fatalf("gradient end alpha = %d, want about %d", lastAlpha, tc.last)
-			}
-			for i := 1; i < len(paint.Stops); i++ {
-				if paint.Stops[i].Offset < paint.Stops[i-1].Offset {
-					t.Fatalf("gradient stops are not ordered: %+v", paint.Stops)
-				}
-			}
-			if fade := findFadeBoundary(paint.Stops, tc.rtl); math.Abs(fade-tc.fadeFrom) > 0.03 {
-				t.Fatalf("fade boundary = %.3f, want %.3f (stops %+v)", fade, tc.fadeFrom, paint.Stops)
-			}
-			if alpha := indicator.Style.Background & 0xff; alpha < 80 || alpha > 160 {
-				t.Fatalf("muted fill alpha = %d, want the trailing fill kept visible", alpha)
+			if indicator.Style.Effects != nil && len(indicator.Style.Effects.Gradients) != 0 {
+				t.Fatalf("determinate indicator has gradients %+v, want a solid fill", indicator.Style.Effects.Gradients)
 			}
 		})
 	}
 }
 
-func indicatorGradient(t *testing.T, indicator *nsgotest.View) driver.GradientPaint {
-	t.Helper()
-	if indicator.Style.Effects == nil || len(indicator.Style.Effects.Gradients) != 1 {
-		t.Fatalf("indicator effects = %+v, want one leading gradient", indicator.Style.Effects)
-	}
-	return indicator.Style.Effects.Gradients[0]
-}
-
-// findFadeBoundary is the last fully opaque offset before alpha begins
-// fading toward the advancing tip, measured in gradient offsets.
-func findFadeBoundary(stops []driver.GradientStop, rtl bool) float64 {
-	if rtl {
-		solid := float64(1)
-		for _, stop := range slices.Backward(stops) {
-			if stop.Color&0xff >= 247 {
-				solid = float64(stop.Offset)
-				continue
-			}
-			break
-		}
-		return solid
-	}
-	solid := float64(0)
-	for _, stop := range stops {
-		if stop.Color&0xff >= 247 {
-			solid = float64(stop.Offset)
-			continue
-		}
-		break
-	}
-	return solid
-}
-
-// TestPromptProgressDeterminateCapsuleMovesWithValue checks the leading
-// gradient is recomputed from the download value, so the soft tip advances
-// with the fill instead of staying at a fixed position.
-func TestPromptProgressDeterminateCapsuleMovesWithValue(t *testing.T) {
+// TestPromptProgressDeterminateTracksValue checks the solid fill grows with
+// the download value instead of relying on a moving gradient tip.
+func TestPromptProgressDeterminateTracksValue(t *testing.T) {
 	var value *core.Signal[float32]
 	const trackWidth core.Points = 400
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -270,58 +208,17 @@ func TestPromptProgressDeterminateCapsuleMovesWithValue(t *testing.T) {
 			}.render(cx),
 		}}
 	})
-	indicator := app.Find("updater.progress.bar").Children[0].Children[0]
-	firstFade := findFadeBoundary(indicatorGradient(t, indicator).Stops, false)
-	if firstFade == 1 {
-		t.Fatal("45% bar has no leading fade")
-	}
 	app.Post(func() { value.Set(80) })
 	app.WaitUntil(time.Second, func() bool {
 		ind := app.Find("updater.progress.bar").Children[0].Children[0]
-		if math.Abs(float64(ind.Frame.Size.Width-trackWidth*0.8)) > 0.5 {
-			return false
-		}
-		return findFadeBoundary(indicatorGradient(t, ind).Stops, false) > firstFade+0.05
+		return math.Abs(float64(ind.Frame.Size.Width-trackWidth*0.8)) <= 0.5
 	})
-	if w := app.Find("updater.progress.bar").Children[0].Children[0].Frame.Size.Width; math.Abs(float64(w-trackWidth*0.8)) > 0.5 {
-		t.Fatalf("indicator width after value update = %v, want 80%% of %v", w, trackWidth)
+	indicator := app.Find("updater.progress.bar").Children[0].Children[0]
+	if alpha := indicator.Style.Background & 0xff; alpha != 0xff {
+		t.Fatalf("updated fill = %#x with alpha %d, want an opaque accent fill", indicator.Style.Background, alpha)
 	}
-}
-
-// TestPromptProgressFillBoundaries checks empty, invalid, complete and
-// in-progress fills: nothing fades at either end, while a filling bar keeps
-// the soft leading tip.
-func TestPromptProgressFillBoundaries(t *testing.T) {
-	accent := core.ColorAccent
-	for _, fraction := range []float32{0, -1, float32(math.NaN()), 1} {
-		fill, gradients := promptProgressFill(accent, fraction, false)
-		if len(gradients) != 0 {
-			t.Fatalf("fraction %v gradients = %d, want none outside an active fill", fraction, len(gradients))
-		}
-		if fill != accent {
-			t.Fatalf("fraction %v fill = %+v, want the solid accent", fraction, fill)
-		}
-	}
-	for _, fraction := range []float32{0.05, 0.45, 0.58, 0.95, 0.99} {
-		_, gradients := promptProgressFill(accent, fraction, false)
-		if len(gradients) != 1 {
-			t.Fatalf("fraction %v gradients = %d, want the leading tip visible", fraction, len(gradients))
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		value func() float32
-		want  float32
-	}{
-		{name: "nil", value: nil, want: 0},
-		{name: "nan", value: func() float32 { return float32(math.NaN()) }, want: 0},
-		{name: "negative", value: func() float32 { return -12 }, want: 0},
-		{name: "over", value: func() float32 { return 140 }, want: 1},
-		{name: "middle", value: func() float32 { return 45 }, want: 0.45},
-	} {
-		if got := promptProgressValue(tc.value); math.Abs(float64(got-tc.want)) > 1e-6 {
-			t.Errorf("promptProgressValue(%s) = %v, want %v", tc.name, got, tc.want)
-		}
+	if indicator.Style.Effects != nil && len(indicator.Style.Effects.Gradients) != 0 {
+		t.Fatalf("updated indicator has gradients %+v, want a solid fill", indicator.Style.Effects.Gradients)
 	}
 }
 
