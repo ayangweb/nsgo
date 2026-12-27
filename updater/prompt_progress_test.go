@@ -149,24 +149,23 @@ func TestPromptProgressStopsCometsWhenDeterminate(t *testing.T) {
 	}
 }
 
-// TestPromptProgressDeterminateLeadsWithCapsule checks the determinate bar
-// reuses the Sparkle comet profile at its advancing end: one solid leading
-// edge, a soft trailing fade, and the muted fill behind it. LTR anchors the
-// capsule at the right end of the fill, RTL at the left.
-func TestPromptProgressDeterminateLeadsWithCapsule(t *testing.T) {
+// TestPromptProgressDeterminateFadesAtLeadingTip checks the determinate bar
+// keeps its downloaded body solid and softens the advancing tip: LTR fades
+// out at the right end of the fill, RTL at the left, with the muted fill
+// behind it.
+func TestPromptProgressDeterminateFadesAtLeadingTip(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		rtl    bool
-		value  float32
-		first  uint8 // alpha at the gradient start (left)
-		last   uint8 // alpha at the gradient end (right)
-		solid  float64
-		fadeAt float64
+		name     string
+		rtl      bool
+		value    float32
+		first    uint8 // alpha at the gradient start (left)
+		last     uint8 // alpha at the gradient end (right)
+		fadeFrom float64
 	}{
-		{name: "ltr_short_fill", rtl: false, value: 45, first: 0, last: 255, solid: promptCometFadeShare},
-		{name: "ltr_full_head", rtl: false, value: 80, first: 0, last: 255, solid: 1 - promptCometSolidShare/0.80, fadeAt: 1 - promptCometShare/0.80},
-		{name: "rtl_short_fill", rtl: true, value: 45, first: 255, last: 0, solid: 1 - promptCometFadeShare},
-		{name: "rtl_full_head", rtl: true, value: 80, first: 255, last: 0, solid: promptCometSolidShare / 0.80, fadeAt: promptCometShare / 0.80},
+		{name: "ltr_short_fill", rtl: false, value: 45, first: 255, last: 0, fadeFrom: 1 - promptCometFadeShare},
+		{name: "ltr_full_fill", rtl: false, value: 80, first: 255, last: 0, fadeFrom: 1 - promptCometFadeWidth/0.80},
+		{name: "rtl_short_fill", rtl: true, value: 45, first: 0, last: 255, fadeFrom: promptCometFadeShare},
+		{name: "rtl_full_fill", rtl: true, value: 80, first: 0, last: 255, fadeFrom: promptCometFadeWidth / 0.80},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const trackWidth core.Points = 400
@@ -207,13 +206,8 @@ func TestPromptProgressDeterminateLeadsWithCapsule(t *testing.T) {
 					t.Fatalf("gradient stops are not ordered: %+v", paint.Stops)
 				}
 			}
-			if solid := findSolidBoundary(paint.Stops, tc.rtl); math.Abs(solid-tc.solid) > 0.03 {
-				t.Fatalf("solid head starts at %.3f, want %.3f (stops %+v)", solid, tc.solid, paint.Stops)
-			}
-			if tc.fadeAt > 0 {
-				if fade := findTailBoundary(paint.Stops, tc.rtl); math.Abs(fade-tc.fadeAt) > 0.03 {
-					t.Fatalf("fade tail starts at %.3f, want %.3f (stops %+v)", fade, tc.fadeAt, paint.Stops)
-				}
+			if fade := findFadeBoundary(paint.Stops, tc.rtl); math.Abs(fade-tc.fadeFrom) > 0.03 {
+				t.Fatalf("fade boundary = %.3f, want %.3f (stops %+v)", fade, tc.fadeFrom, paint.Stops)
 			}
 			if alpha := indicator.Style.Background & 0xff; alpha < 80 || alpha > 160 {
 				t.Fatalf("muted fill alpha = %d, want the trailing fill kept visible", alpha)
@@ -230,49 +224,33 @@ func indicatorGradient(t *testing.T, indicator *nsgotest.View) driver.GradientPa
 	return indicator.Style.Effects.Gradients[0]
 }
 
-// findSolidBoundary is where the opaque head starts along the fill,
-// walking back from the advancing edge.
-func findSolidBoundary(stops []driver.GradientStop, rtl bool) float64 {
+// findFadeBoundary is the last fully opaque offset before alpha begins
+// fading toward the advancing tip, measured in gradient offsets.
+func findFadeBoundary(stops []driver.GradientStop, rtl bool) float64 {
 	if rtl {
-		solid := float64(0)
-		for _, stop := range stops {
-			if stop.Color&0xff < 247 {
-				break
+		solid := float64(1)
+		for _, stop := range slices.Backward(stops) {
+			if stop.Color&0xff >= 247 {
+				solid = float64(stop.Offset)
+				continue
 			}
-			solid = float64(stop.Offset)
+			break
 		}
 		return solid
 	}
-	solid := float64(1)
-	for _, stop := range slices.Backward(stops) {
-		if stop.Color&0xff < 247 {
-			break
+	solid := float64(0)
+	for _, stop := range stops {
+		if stop.Color&0xff >= 247 {
+			solid = float64(stop.Offset)
+			continue
 		}
-		solid = float64(stop.Offset)
+		break
 	}
 	return solid
 }
 
-// findTailBoundary is where the transparent tail starts behind the head.
-func findTailBoundary(stops []driver.GradientStop, rtl bool) float64 {
-	if rtl {
-		for _, stop := range stops {
-			if stop.Color&0xff <= 8 {
-				return float64(stop.Offset)
-			}
-		}
-		return 1
-	}
-	for _, stop := range slices.Backward(stops) {
-		if stop.Color&0xff <= 8 {
-			return float64(stop.Offset)
-		}
-	}
-	return 0
-}
-
 // TestPromptProgressDeterminateCapsuleMovesWithValue checks the leading
-// gradient is recomputed from the download value, so the soft head advances
+// gradient is recomputed from the download value, so the soft tip advances
 // with the fill instead of staying at a fixed position.
 func TestPromptProgressDeterminateCapsuleMovesWithValue(t *testing.T) {
 	var value *core.Signal[float32]
@@ -288,9 +266,9 @@ func TestPromptProgressDeterminateCapsuleMovesWithValue(t *testing.T) {
 		}}
 	})
 	indicator := app.Find("updater.progress.bar").Children[0].Children[0]
-	firstSolid := findSolidBoundary(indicatorGradient(t, indicator).Stops, false)
-	if firstSolid == 0 {
-		t.Fatal("45% bar has no flowing leading gradient")
+	firstFade := findFadeBoundary(indicatorGradient(t, indicator).Stops, false)
+	if firstFade == 1 {
+		t.Fatal("45% bar has no leading fade")
 	}
 	app.Post(func() { value.Set(80) })
 	app.WaitUntil(time.Second, func() bool {
@@ -298,7 +276,7 @@ func TestPromptProgressDeterminateCapsuleMovesWithValue(t *testing.T) {
 		if math.Abs(float64(ind.Frame.Size.Width-trackWidth*0.8)) > 0.5 {
 			return false
 		}
-		return findSolidBoundary(indicatorGradient(t, ind).Stops, false) > firstSolid+0.1
+		return findFadeBoundary(indicatorGradient(t, ind).Stops, false) > firstFade+0.1
 	})
 	if w := app.Find("updater.progress.bar").Children[0].Children[0].Frame.Size.Width; math.Abs(float64(w-trackWidth*0.8)) > 0.5 {
 		t.Fatalf("indicator width after value update = %v, want 80%% of %v", w, trackWidth)

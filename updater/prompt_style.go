@@ -133,8 +133,9 @@ func promptProgress(cx *core.Scope, indeterminate func() bool, value func() floa
 // progress bar. While its extent is unknown it follows Sparkle's native
 // indeterminate NSProgressIndicator: a capsule with a solid leading edge and
 // a fading trailing gradient sweeping back and forth across the track. Once
-// the extent is known, one such capsule rides the advancing end of the fill,
-// while a muted fill behind it keeps the downloaded share readable.
+// the extent is known, the filled share stays solid and fades out at its
+// advancing tip, while a muted fill under it keeps the downloaded share
+// readable.
 type promptProgressBar struct {
 	indeterminate func() bool
 	value         func() float32
@@ -146,10 +147,10 @@ const (
 	// promptCometShare is the fraction of the track the moving capsule spans;
 	// promptCometFadeShare is its transparent tail, leaving the leading half
 	// solid as AppKit's bar progress indicator draws it.
-	promptCometShare      = 0.58
-	promptCometFadeShare  = 0.52
-	promptCometSolidShare = promptCometShare * (1 - promptCometFadeShare)
-	promptCometSweep      = 950 * time.Millisecond
+	promptCometShare     = 0.58
+	promptCometFadeShare = 0.52
+	promptCometFadeWidth = promptCometShare * promptCometFadeShare
+	promptCometSweep     = 950 * time.Millisecond
 	// promptProgressTrailOpacity is the muted fill behind a determinate bar's
 	// leading capsule, so the soft head stays visible without hiding the
 	// downloaded extent.
@@ -231,13 +232,13 @@ func promptProgressValue(value func() float32) float32 {
 	return v / 100
 }
 
-// promptProgressFill returns the muted fill and the single Sparkle-style
-// leading capsule for a determinate bar filled to fraction (0..1). The
-// capsule spans the smaller of the fill and promptCometShare of the track,
-// with the same solid-head and fading-tail profile as the indeterminate
-// sweep, anchored at the advancing end for the writing direction. The
-// gradient is expressed in the indicator's own box, so it follows the fill at
-// any track width without measuring layout.
+// promptProgressFill returns the muted fill and the single leading fade for
+// a determinate bar filled to fraction (0..1). The gradient spans the wider
+// of the fill and one comet capsule, mirroring the indeterminate profile's
+// proportions: the downloaded body stays solid and its advancing tip fades
+// out across the leading edge, so the soft end points in the direction of
+// travel. The gradient is expressed in the indicator's own box, so it
+// follows the fill at any track width without measuring layout.
 func promptProgressFill(accent core.Color, fraction float32, rtl bool) (core.Color, []core.Gradient) {
 	f := min(max(fraction, 0), 1)
 	if f != f || f <= 0 {
@@ -247,25 +248,16 @@ func promptProgressFill(accent core.Color, fraction float32, rtl bool) (core.Col
 		at    float64
 		alpha float64
 	}
-	const (
-		sprite = float32(promptCometShare)
-		solid  = float32(promptCometSolidShare)
-	)
-	// Stops from the advancing end (0) back along the filled bar (1).
-	stops := []stop{{0, 1}}
-	if f <= sprite {
-		// A short fill is the whole capsule: the gradient profile matches the
-		// indeterminate comet exactly.
-		stops = append(stops, stop{float64(1 - promptCometFadeShare), 1}, stop{1, 0})
-	} else {
-		stops = append(stops,
-			stop{float64(solid / f), 1},
-			stop{float64(sprite / f), 0},
-			stop{1, 0},
-		)
+	// Stops from the advancing tip (0) back along the filled bar (1).
+	fade := float64(promptCometFadeShare)
+	if f > promptCometShare {
+		// The capsule takes promptCometShare of the track, so its fading
+		// front occupies promptCometFadeWidth of the track.
+		fade = float64(promptCometFadeWidth / f)
 	}
-	// RTL reads the stops from the left (advancing) end; LTR reverses them
-	// so the gradient still runs left to right.
+	stops := []stop{{0, 0}, {fade, 1}, {1, 1}}
+	// RTL reads the stops from the advancing tip on the left; LTR reverses
+	// them so the fade ends at the right-hand leading edge.
 	colors := make([]core.ColorStop, 0, len(stops))
 	for i := range stops {
 		st := stops[i]
@@ -314,8 +306,8 @@ func promptCometTrack(cx *core.Scope, trackWidth *core.Signal[core.Points], rtl 
 	}
 }
 
-// promptCometGradient is the one gradient profile shared by both the
-// indeterminate sweep and the determinate bar's leading capsule.
+// promptCometGradient is the gradient profile of the indeterminate sweep;
+// the determinate bar mirrors its capsule proportions at the advancing tip.
 func promptCometGradient(accent core.Color, rightward bool) core.Gradient {
 	tail := accent.Faded(0)
 	stops := []core.ColorStop{
