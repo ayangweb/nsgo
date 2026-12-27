@@ -133,8 +133,8 @@ func promptProgress(cx *core.Scope, indeterminate func() bool, value func() floa
 // progress bar. While its extent is unknown it follows Sparkle's native
 // indeterminate NSProgressIndicator: a capsule with a solid leading edge and
 // a fading trailing gradient sweeping back and forth across the track. Once
-// the extent is known, the downloaded share is a solid accent fill like
-// Sparkle's native determinate NSProgressIndicator.
+// the extent is known, the downloaded share is a solid accent fill with a
+// soft sheen sweeping across the filled portion while the download runs.
 type promptProgressBar struct {
 	indeterminate func() bool
 	value         func() float32
@@ -149,6 +149,10 @@ const (
 	promptCometShare     = 0.58
 	promptCometFadeShare = 0.52
 	promptCometSweep     = 950 * time.Millisecond
+	// promptSheenShare is the fraction of the filled share the soft highlight
+	// band spans; promptSheenSweep is the time it takes to cross that share.
+	promptSheenShare = 0.6
+	promptSheenSweep = 1600 * time.Millisecond
 )
 
 func (p promptProgressBar) render(cx *core.Scope) core.Node {
@@ -195,6 +199,14 @@ func (p promptProgressBar) render(cx *core.Scope) core.Node {
 			},
 		})
 	}
+	if !still {
+		children = append(children, core.Show{
+			When: func() bool { return promptSheenActive(p.indeterminate, p.value) },
+			Then: func(scope *core.Scope) core.Node {
+				return promptSheenClip(scope, p.value, env.RTL())
+			},
+		})
+	}
 	return base.Progress{
 		Value:              p.value,
 		Indeterminate:      p.indeterminate,
@@ -235,8 +247,7 @@ func promptCometTrack(cx *core.Scope, trackWidth *core.Signal[core.Points], rtl 
 	}
 }
 
-// promptCometGradient is the gradient profile of the indeterminate sweep;
-// the determinate bar mirrors its capsule proportions at the advancing tip.
+// promptCometGradient is the gradient profile of the indeterminate sweep.
 func promptCometGradient(accent core.Color, rightward bool) core.Gradient {
 	tail := accent.Faded(0)
 	stops := []core.ColorStop{
@@ -291,6 +302,105 @@ func promptComet(cx *core.Scope, trackWidth *core.Signal[core.Points], accent co
 				Input:  []float64{0, 1},
 				Output: []float64{from, to},
 			})}}
+		},
+	}
+}
+
+// promptSheenActive reports whether the download bar is actively filling, so
+// the highlight only runs while there is progress still to make.
+func promptSheenActive(indeterminate func() bool, value func() float32) bool {
+	if indeterminate != nil && indeterminate() {
+		return false
+	}
+	percent := promptProgressPercent(value)
+	return percent > 0 && percent < 100
+}
+
+// promptProgressPercent reads a percentage for the sheen clip, clamping NaN
+// and out-of-range values the way base.Progress does.
+func promptProgressPercent(value func() float32) float32 {
+	if value == nil {
+		return 0
+	}
+	v := value()
+	if v != v || v <= 0 {
+		return 0
+	}
+	if v >= 100 {
+		return 100
+	}
+	return v
+}
+
+// promptSheenClip clips the highlight to the downloaded share so it never
+// crosses the progress boundary or appears over the empty track.
+func promptSheenClip(cx *core.Scope, value func() float32, rtl bool) core.Node {
+	fillWidth := core.NewSignal(cx, core.Points(0))
+	return core.View{
+		TestID:        "updater.progress.sheen.clip",
+		PointerEvents: core.PointerEventsNone,
+		OnLayout:      func(b core.Bounds) { fillWidth.Set(b.Size.Width) },
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Position:     core.Absolute,
+				Top:          core.Pt(0),
+				Left:         core.Pt(0),
+				Width:        core.Pct(promptProgressPercent(value)),
+				Height:       core.Pt(promptProgressHeight),
+				CornerRadius: promptRadiusFull,
+				Overflow:     core.Hidden,
+				Transition:   core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionLayout},
+			}
+		},
+		Children: []core.Node{promptSheen(cx, fillWidth, rtl)},
+	}
+}
+
+// promptSheenGradient is a soft, symmetric highlight band that reads as a
+// gentle pulse over the solid accent fill without changing its progress edge.
+func promptSheenGradient() core.Gradient {
+	clear := core.RGBA(0xffffff, 0)
+	return core.Gradient{Kind: core.GradientLinear, Angle: 90, Stops: []core.ColorStop{
+		{Color: clear, At: core.Pct(0)},
+		{Color: core.RGBA(0xffffff, 0.12), At: core.Pct(28)},
+		{Color: core.RGBA(0xffffff, 0.28), At: core.Pct(50)},
+		{Color: core.RGBA(0xffffff, 0.12), At: core.Pct(72)},
+		{Color: clear, At: core.Pct(100)},
+	}}
+}
+
+// promptSheen slides a compositor-only highlight across the filled share,
+// restarting from the fill's start side after a short rest. The motion only
+// changes a transform, so it doesn't repaint the window each frame.
+func promptSheen(cx *core.Scope, fillWidth *core.Signal[core.Points], rtl bool) core.Node {
+	pos := core.NewAnimatedValue(cx, 0)
+	sweep := core.Timing(pos, 1, core.TimingConfig{Duration: promptSheenSweep, Easing: core.BezierEasing(core.EaseInOut)})
+	cx.StartAnimation(core.Loop(sweep, 0), nil)
+	return core.View{
+		TestID: "updater.progress.sheen",
+		Style: core.Style{
+			Position:  core.Absolute,
+			Left:      core.Pt(0),
+			Top:       core.Pt(0),
+			Height:    core.Pct(100),
+			Gradients: []core.Gradient{promptSheenGradient()},
+		},
+		StyleFunc: func() core.Style {
+			w := float64(fillWidth.Get())
+			band := w * promptSheenShare
+			from, to := -band, w
+			if rtl {
+				// RTL lays the sprite out from the clip's right edge, so
+				// mirror the endpoints to keep both ends fully offscreen.
+				from, to = band, -w
+			}
+			return core.Style{
+				Width: core.Pt(core.Points(band)),
+				Animated: &core.AnimatedStyle{TranslateX: core.Interpolate(pos, core.Interpolation{
+					Input:  []float64{0, 1},
+					Output: []float64{from, to},
+				})},
+			}
 		},
 	}
 }

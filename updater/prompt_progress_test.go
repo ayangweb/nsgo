@@ -133,6 +133,9 @@ func TestPromptProgressStopsCometsWhenDeterminate(t *testing.T) {
 	if !app.Exists("updater.progress.comet.forward") {
 		t.Fatal("indeterminate bar has no comet layer")
 	}
+	if app.Exists("updater.progress.sheen.clip") {
+		t.Fatal("indeterminate bar has a determinate sheen layer")
+	}
 	app.Post(func() {
 		indeterminate.Set(false)
 		value.Set(45)
@@ -144,6 +147,9 @@ func TestPromptProgressStopsCometsWhenDeterminate(t *testing.T) {
 	}
 	if indicator.Style.Background == 0 {
 		t.Fatal("determinate indicator has no fill")
+	}
+	if !app.Exists("updater.progress.sheen.clip") {
+		t.Fatal("determinate download bar has no sheen layer")
 	}
 }
 
@@ -220,6 +226,181 @@ func TestPromptProgressDeterminateTracksValue(t *testing.T) {
 	if indicator.Style.Effects != nil && len(indicator.Style.Effects.Gradients) != 0 {
 		t.Fatalf("updated indicator has gradients %+v, want a solid fill", indicator.Style.Effects.Gradients)
 	}
+}
+
+// TestPromptProgressSheenSweepsInsideFill checks the pulse overlay stays
+// clipped to the downloaded share, sweeps in the fill direction, and follows
+// the fill when progress changes without touching the solid indicator.
+func TestPromptProgressSheenSweepsInsideFill(t *testing.T) {
+	for _, rtl := range []bool{false, true} {
+		name := "ltr"
+		if rtl {
+			name = "rtl"
+		}
+		t.Run(name, func(t *testing.T) {
+			var value *core.Signal[float32]
+			const trackWidth core.Points = 400
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				value = core.NewSignal(cx, float32(45))
+				return core.View{Style: core.Style{Width: core.Pt(trackWidth)}, Children: []core.Node{
+					promptProgressBar{
+						indeterminate: func() bool { return false },
+						value:         func() float32 { return value.Get() },
+						label:         "Downloading",
+					}.render(cx),
+				}}
+			}, nsgotest.Environment(core.Environment{OS: core.OSLinux, RTL: rtl}))
+			bar := app.Find("updater.progress.bar")
+			indicator := bar.Children[0].Children[0]
+			clip := app.Find("updater.progress.sheen.clip")
+			if clip == nil {
+				t.Fatal("determinate download bar has no sheen clip")
+			}
+			fill := trackWidth * 0.45
+			if math.Abs(float64(clip.Frame.Size.Width-fill)) > 0.5 {
+				t.Fatalf("sheen clip width = %v, want %v", clip.Frame.Size.Width, fill)
+			}
+			wantX := core.Points(0)
+			if rtl {
+				wantX = trackWidth - fill
+			}
+			if math.Abs(float64(clip.Frame.Origin.X-wantX)) > 0.5 {
+				t.Fatalf("sheen clip x = %v, want %v", clip.Frame.Origin.X, wantX)
+			}
+			if clip.Frame.Origin.X < indicator.Frame.Origin.X-0.5 || clip.Frame.Origin.X+clip.Frame.Size.Width > indicator.Frame.Origin.X+indicator.Frame.Size.Width+0.5 {
+				t.Fatalf("sheen clip [%v..%v] spills outside indicator [%v..%v]",
+					clip.Frame.Origin.X, clip.Frame.Origin.X+clip.Frame.Size.Width,
+					indicator.Frame.Origin.X, indicator.Frame.Origin.X+indicator.Frame.Size.Width)
+			}
+			sheen := app.Find("updater.progress.sheen")
+			if sheen == nil {
+				t.Fatal("sheen clip has no highlight band")
+			}
+			assertSheenGradient(t, sheen)
+			band := fill * promptSheenShare
+			if math.Abs(float64(sheen.Frame.Size.Width-band)) > 0.5 {
+				t.Fatalf("sheen band width = %v, want 60%% of fill %v", sheen.Frame.Size.Width, band)
+			}
+			start := sheen.Animated.TranslateX
+			// The sheen frame is relative to its clip parent.
+			left := float64(sheen.Frame.Origin.X) + float64(start)
+			if rtl {
+				if left < float64(fill)-0.5 {
+					t.Fatalf("RTL sheen starts inside the clip at x=%v, want fully offscreen on the right", left)
+				}
+			} else if left+float64(band) > 0.5 {
+				t.Fatalf("LTR sheen starts inside the clip at x=%v, want fully offscreen on the left", left)
+			}
+			app.FastForward(400 * time.Millisecond)
+			moved := app.Find("updater.progress.sheen").Animated.TranslateX
+			if rtl && moved >= start-20 {
+				t.Fatalf("RTL sheen moved from %v to %v, want it to move left", start, moved)
+			}
+			if !rtl && moved <= start+20 {
+				t.Fatalf("LTR sheen moved from %v to %v, want it to move right", start, moved)
+			}
+
+			app.Post(func() { value.Set(80) })
+			app.WaitUntil(time.Second, func() bool {
+				c := app.Find("updater.progress.sheen.clip")
+				return c != nil && math.Abs(float64(c.Frame.Size.Width-trackWidth*0.8)) <= 0.5
+			})
+			clip = app.Find("updater.progress.sheen.clip")
+			indicator = app.Find("updater.progress.bar").Children[0].Children[0]
+			sheen = app.Find("updater.progress.sheen")
+			if math.Abs(float64(sheen.Frame.Size.Width-trackWidth*0.8*promptSheenShare)) > 0.5 {
+				t.Fatalf("sheen band width after update = %v, want %v", sheen.Frame.Size.Width, trackWidth*0.8*promptSheenShare)
+			}
+			if clip.Frame.Origin.X < indicator.Frame.Origin.X-0.5 || clip.Frame.Origin.X+clip.Frame.Size.Width > indicator.Frame.Origin.X+indicator.Frame.Size.Width+0.5 {
+				t.Fatalf("updated sheen clip spills outside the indicator")
+			}
+			if alpha := indicator.Style.Background & 0xff; alpha != 0xff {
+				t.Fatalf("indicator fill alpha = %d after sheen update, want opaque", alpha)
+			}
+		})
+	}
+}
+
+// assertSheenGradient checks the sheen is a soft, symmetric white highlight
+// rather than a hard band or a colored edge.
+func assertSheenGradient(t *testing.T, sheen *nsgotest.View) {
+	t.Helper()
+	if sheen.Style.Effects == nil || len(sheen.Style.Effects.Gradients) != 1 {
+		t.Fatalf("sheen effects = %+v, want one gradient", sheen.Style.Effects)
+	}
+	paint := sheen.Style.Effects.Gradients[0]
+	if len(paint.Stops) < 3 || !(paint.X0 < paint.X1) {
+		t.Fatalf("sheen gradient = %+v, want a left-to-right multi-stop gradient", paint)
+	}
+	firstAlpha := int(paint.Stops[0].Color & 0xff)
+	lastAlpha := int(paint.Stops[len(paint.Stops)-1].Color & 0xff)
+	if firstAlpha > 8 || lastAlpha > 8 {
+		t.Fatalf("sheen edge alpha = %d→%d, want transparent edges", firstAlpha, lastAlpha)
+	}
+	peak := 0
+	for _, stop := range paint.Stops {
+		alpha := int(stop.Color & 0xff)
+		if alpha <= 8 {
+			continue
+		}
+		if rgb := uint32(stop.Color) >> 8; rgb != 0xffffff {
+			t.Fatalf("sheen color = %#x, want a white highlight", stop.Color)
+		}
+		if alpha > peak {
+			peak = alpha
+		}
+	}
+	if peak < 40 || peak > 110 {
+		t.Fatalf("sheen peak alpha = %d, want a soft highlight", peak)
+	}
+}
+
+// TestPromptProgressSheenStopsWhenIdle checks the highlight is absent before
+// progress starts, once the download completes, and under reduced motion.
+func TestPromptProgressSheenStopsWhenIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value float32
+	}{
+		{name: "zero", value: 0},
+		{name: "nan", value: float32(math.NaN())},
+		{name: "negative", value: -10},
+		{name: "complete", value: 100},
+		{name: "over", value: 140},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return core.View{Style: core.Style{Width: core.Pt(400)}, Children: []core.Node{
+					promptProgressBar{
+						indeterminate: func() bool { return false },
+						value:         func() float32 { return tc.value },
+						label:         "Downloading",
+					}.render(cx),
+				}}
+			}, nsgotest.Environment(core.Environment{OS: core.OSLinux}))
+			if app.Exists("updater.progress.sheen.clip") || app.Exists("updater.progress.sheen") {
+				t.Fatalf("value %v kept a sheen layer, want none at rest", tc.value)
+			}
+		})
+	}
+	t.Run("reduce_motion", func(t *testing.T) {
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return core.View{Style: core.Style{Width: core.Pt(400)}, Children: []core.Node{
+				promptProgressBar{
+					indeterminate: func() bool { return false },
+					value:         func() float32 { return 45 },
+					label:         "Downloading",
+				}.render(cx),
+			}}
+		}, nsgotest.Environment(core.Environment{OS: core.OSLinux, ReduceMotion: true}))
+		if app.Exists("updater.progress.sheen.clip") || app.Exists("updater.progress.sheen") {
+			t.Fatal("reduced-motion download bar kept a moving sheen layer")
+		}
+		indicator := app.Find("updater.progress.bar").Children[0].Children[0]
+		if math.Abs(float64(indicator.Frame.Size.Width-400*0.45)) > 0.5 {
+			t.Fatalf("reduced-motion indicator width = %v, want 45%% of 400", indicator.Frame.Size.Width)
+		}
+	})
 }
 
 // TestPromptProgressStillUnderReduceMotion checks the reduced-motion bar is
