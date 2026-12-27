@@ -4,11 +4,13 @@ package updater
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -144,6 +146,198 @@ func TestPromptProgressStopsCometsWhenDeterminate(t *testing.T) {
 	}
 	if indicator.Style.Background == 0 {
 		t.Fatal("determinate indicator has no fill")
+	}
+}
+
+// TestPromptProgressDeterminateLeadsWithCapsule checks the determinate bar
+// reuses the Sparkle comet profile at its advancing end: one solid leading
+// edge, a soft trailing fade, and the muted fill behind it. LTR anchors the
+// capsule at the right end of the fill, RTL at the left.
+func TestPromptProgressDeterminateLeadsWithCapsule(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rtl    bool
+		value  float32
+		first  uint8 // alpha at the gradient start (left)
+		last   uint8 // alpha at the gradient end (right)
+		solid  float64
+		fadeAt float64
+	}{
+		{name: "ltr_short_fill", rtl: false, value: 45, first: 0, last: 255, solid: promptCometFadeShare},
+		{name: "ltr_full_head", rtl: false, value: 80, first: 0, last: 255, solid: 1 - promptCometSolidShare/0.80, fadeAt: 1 - promptCometShare/0.80},
+		{name: "rtl_short_fill", rtl: true, value: 45, first: 255, last: 0, solid: 1 - promptCometFadeShare},
+		{name: "rtl_full_head", rtl: true, value: 80, first: 255, last: 0, solid: promptCometSolidShare / 0.80, fadeAt: promptCometShare / 0.80},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const trackWidth core.Points = 400
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return core.View{Style: core.Style{Width: core.Pt(trackWidth)}, Children: []core.Node{
+					promptProgressBar{
+						indeterminate: func() bool { return false },
+						value:         func() float32 { return tc.value },
+						label:         "Downloading",
+					}.render(cx),
+				}}
+			}, nsgotest.Environment(core.Environment{OS: core.OSLinux, RTL: tc.rtl}))
+			bar := app.Find("updater.progress.bar")
+			indicator := bar.Children[0].Children[0]
+			wantWidth := trackWidth * core.Points(tc.value) / 100
+			if math.Abs(float64(indicator.Frame.Size.Width-wantWidth)) > 0.5 {
+				t.Fatalf("indicator width = %v, want %v", indicator.Frame.Size.Width, wantWidth)
+			}
+			if tc.rtl {
+				if x := indicator.Frame.Origin.X; math.Abs(float64(x-(trackWidth-wantWidth))) > 0.5 {
+					t.Fatalf("RTL indicator x = %v, want %v (leading edge at the left)", x, trackWidth-wantWidth)
+				}
+			}
+			paint := indicatorGradient(t, indicator)
+			if len(paint.Stops) < 2 || !(paint.X0 < paint.X1) {
+				t.Fatalf("determinate gradient = %+v, want a left-to-right gradient with stops", paint)
+			}
+			firstAlpha := uint8(paint.Stops[0].Color & 0xff)
+			lastAlpha := uint8(paint.Stops[len(paint.Stops)-1].Color & 0xff)
+			if diff := int(firstAlpha) - int(tc.first); diff < -12 || diff > 12 {
+				t.Fatalf("gradient start alpha = %d, want about %d", firstAlpha, tc.first)
+			}
+			if diff := int(lastAlpha) - int(tc.last); diff < -12 || diff > 12 {
+				t.Fatalf("gradient end alpha = %d, want about %d", lastAlpha, tc.last)
+			}
+			for i := 1; i < len(paint.Stops); i++ {
+				if paint.Stops[i].Offset < paint.Stops[i-1].Offset {
+					t.Fatalf("gradient stops are not ordered: %+v", paint.Stops)
+				}
+			}
+			if solid := findSolidBoundary(paint.Stops, tc.rtl); math.Abs(solid-tc.solid) > 0.03 {
+				t.Fatalf("solid head starts at %.3f, want %.3f (stops %+v)", solid, tc.solid, paint.Stops)
+			}
+			if tc.fadeAt > 0 {
+				if fade := findTailBoundary(paint.Stops, tc.rtl); math.Abs(fade-tc.fadeAt) > 0.03 {
+					t.Fatalf("fade tail starts at %.3f, want %.3f (stops %+v)", fade, tc.fadeAt, paint.Stops)
+				}
+			}
+			if alpha := indicator.Style.Background & 0xff; alpha < 80 || alpha > 160 {
+				t.Fatalf("muted fill alpha = %d, want the trailing fill kept visible", alpha)
+			}
+		})
+	}
+}
+
+func indicatorGradient(t *testing.T, indicator *nsgotest.View) driver.GradientPaint {
+	t.Helper()
+	if indicator.Style.Effects == nil || len(indicator.Style.Effects.Gradients) != 1 {
+		t.Fatalf("indicator effects = %+v, want one leading gradient", indicator.Style.Effects)
+	}
+	return indicator.Style.Effects.Gradients[0]
+}
+
+// findSolidBoundary is where the opaque head starts along the fill,
+// walking back from the advancing edge.
+func findSolidBoundary(stops []driver.GradientStop, rtl bool) float64 {
+	if rtl {
+		solid := float64(0)
+		for _, stop := range stops {
+			if stop.Color&0xff < 247 {
+				break
+			}
+			solid = float64(stop.Offset)
+		}
+		return solid
+	}
+	solid := float64(1)
+	for _, stop := range slices.Backward(stops) {
+		if stop.Color&0xff < 247 {
+			break
+		}
+		solid = float64(stop.Offset)
+	}
+	return solid
+}
+
+// findTailBoundary is where the transparent tail starts behind the head.
+func findTailBoundary(stops []driver.GradientStop, rtl bool) float64 {
+	if rtl {
+		for _, stop := range stops {
+			if stop.Color&0xff <= 8 {
+				return float64(stop.Offset)
+			}
+		}
+		return 1
+	}
+	for _, stop := range slices.Backward(stops) {
+		if stop.Color&0xff <= 8 {
+			return float64(stop.Offset)
+		}
+	}
+	return 0
+}
+
+// TestPromptProgressDeterminateCapsuleMovesWithValue checks the leading
+// gradient is recomputed from the download value, so the soft head advances
+// with the fill instead of staying at a fixed position.
+func TestPromptProgressDeterminateCapsuleMovesWithValue(t *testing.T) {
+	var value *core.Signal[float32]
+	const trackWidth core.Points = 400
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, float32(45))
+		return core.View{Style: core.Style{Width: core.Pt(trackWidth)}, Children: []core.Node{
+			promptProgressBar{
+				indeterminate: func() bool { return false },
+				value:         func() float32 { return value.Get() },
+				label:         "Downloading",
+			}.render(cx),
+		}}
+	})
+	indicator := app.Find("updater.progress.bar").Children[0].Children[0]
+	firstSolid := findSolidBoundary(indicatorGradient(t, indicator).Stops, false)
+	if firstSolid == 0 {
+		t.Fatal("45% bar has no flowing leading gradient")
+	}
+	app.Post(func() { value.Set(80) })
+	app.WaitUntil(time.Second, func() bool {
+		ind := app.Find("updater.progress.bar").Children[0].Children[0]
+		if math.Abs(float64(ind.Frame.Size.Width-trackWidth*0.8)) > 0.5 {
+			return false
+		}
+		return findSolidBoundary(indicatorGradient(t, ind).Stops, false) > firstSolid+0.1
+	})
+	if w := app.Find("updater.progress.bar").Children[0].Children[0].Frame.Size.Width; math.Abs(float64(w-trackWidth*0.8)) > 0.5 {
+		t.Fatalf("indicator width after value update = %v, want 80%% of %v", w, trackWidth)
+	}
+}
+
+// TestPromptProgressFillBoundaries checks short, full and invalid fills do
+// not paint an unnecessary gradient or go out of range.
+func TestPromptProgressFillBoundaries(t *testing.T) {
+	accent := core.ColorAccent
+	for _, fraction := range []float32{0, -1, float32(math.NaN())} {
+		fill, gradients := promptProgressFill(accent, fraction, false)
+		if len(gradients) != 0 {
+			t.Fatalf("fraction %v gradients = %d, want none on an empty fill", fraction, len(gradients))
+		}
+		if fill != accent {
+			t.Fatalf("fraction %v fill = %+v, want the solid accent", fraction, fill)
+		}
+	}
+	for _, fraction := range []float32{0.05, 0.45, 0.58, 1} {
+		_, gradients := promptProgressFill(accent, fraction, false)
+		if len(gradients) != 1 {
+			t.Fatalf("fraction %v gradients = %d, want the leading capsule visible", fraction, len(gradients))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		value func() float32
+		want  float32
+	}{
+		{name: "nil", value: nil, want: 0},
+		{name: "nan", value: func() float32 { return float32(math.NaN()) }, want: 0},
+		{name: "negative", value: func() float32 { return -12 }, want: 0},
+		{name: "over", value: func() float32 { return 140 }, want: 1},
+		{name: "middle", value: func() float32 { return 45 }, want: 0.45},
+	} {
+		if got := promptProgressValue(tc.value); math.Abs(float64(got-tc.want)) > 1e-6 {
+			t.Errorf("promptProgressValue(%s) = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
