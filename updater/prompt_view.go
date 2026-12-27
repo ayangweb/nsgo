@@ -254,7 +254,7 @@ func (p *prompt) body(cx *core.Scope, v promptView) core.Node {
 				if s.Total <= 0 {
 					return ""
 				}
-				return p.msgs.Progress(megabytes(s.Loaded), megabytes(s.Total))
+				return p.msgs.Progress(byteCount(s.Loaded), byteCount(s.Total))
 			},
 			Style: promptTypeBody.Merge(core.Style{Color: core.ColorTextMuted}),
 		})
@@ -286,10 +286,37 @@ func (p *prompt) progressBar(cx *core.Scope, indeterminate bool, label string) c
 	}
 }
 
-// megabytes formats n bytes in MB with one decimal, as MyGo's progress
-// line does.
-func megabytes(n int64) string {
-	return strconv.FormatFloat(float64(max(n, 0))/1e6, 'f', 1, 64)
+var byteCountUnits = []struct {
+	suffix   string
+	base     float64
+	decimals int
+}{
+	{"KB", 1e3, 0},
+	{"MB", 1e6, 1},
+	{"GB", 1e9, 2},
+	{"TB", 1e12, 2},
+}
+
+// byteCount formats n bytes as Sparkle's download progress does with macOS's
+// byte count formatter: decimal units, whole KB, one decimal MB and two for
+// GB and TB, with zero shown as 0 B rather than Zero KB.
+func byteCount(n int64) string {
+	if n <= 0 {
+		return "0 B"
+	}
+	if n < 1e3 {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+	for i, unit := range byteCountUnits {
+		text := strconv.FormatFloat(float64(n)/unit.base, 'f', unit.decimals, 64)
+		if i < len(byteCountUnits)-1 {
+			if value, err := strconv.ParseFloat(text, 64); err == nil && value >= 1000 {
+				continue
+			}
+		}
+		return text + " " + unit.suffix
+	}
+	return ""
 }
 
 func (p *prompt) notesSection(v promptView) core.Node {

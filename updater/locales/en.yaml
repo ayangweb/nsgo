@@ -69,7 +69,7 @@ downloading:
   description: The title of the update window while the update downloads.
 progress:
   message: "{downloaded} of {total}"
-  description: The progress of a download in the update window, in megabytes.
+  description: The progress of a download in the update window, in formatted byte sizes.
 installing:
   message: "Installing update…"
   description: The title of the update window while the update installs.

@@ -114,7 +114,7 @@ func TestUpdateWindowDownloadsAndRelaunches(t *testing.T) {
 	win.Press("id:updater.button.install")
 	app.WaitUntil(5*time.Second, func() bool { return win.Exists("id:updater.progress.message") })
 	texts := strings.Join(win.Texts(), "\n")
-	for _, want := range []string{"Downloading update…", "0.4 of 1.0", "Cancel"} {
+	for _, want := range []string{"Downloading update…", "400 KB of 1.0 MB", "Cancel"} {
 		if !strings.Contains(texts, want) {
 			t.Errorf("downloading texts missing %q:\n%s", want, texts)
 		}

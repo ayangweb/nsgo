@@ -874,7 +874,7 @@ func (msgs Messages) Downloading() string { return msgs.text(textDownloading) }
 // Progress says "{downloaded} of {total}"
 // in the language the app shows under cx.
 //
-// The progress of a download in the update window, in megabytes.
+// The progress of a download in the update window, in formatted byte sizes.
 func Progress(cx *core.Scope, downloaded string, total string) string {
 	return For(cx).Progress(downloaded, total)
 }
