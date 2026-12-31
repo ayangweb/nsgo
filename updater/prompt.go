@@ -5,11 +5,9 @@ package updater
 import (
 	"errors"
 	"strings"
-	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/internal/logging"
 	"github.com/nsgo-dev/nsgo/updater/locales"
 )
 
@@ -17,22 +15,14 @@ import (
 // prompt while one is open replaces its content instead of opening another.
 const updateWindowKey = "nsgo.updater"
 
-var (
-	promptsMu sync.Mutex
-	// prompts holds the open update prompt of each app, keyed by the window
-	// or scope that asks for checks.
-	prompts = map[any]*prompt{}
-)
-
 // prompt is the update window of one app: its window, view signals and the
-// update it currently offers. Everything on it runs on the app's graph
-// goroutine.
+// update it currently offers. The app's root scope owns it and core keeps it
+// (core.UpdaterWindow). Everything on it runs on the app's graph goroutine.
 type prompt struct {
 	cx      *core.Scope
 	msgs    locales.Messages
 	win     *core.Window
 	scope   *core.Scope
-	key     any
 	os      core.OS
 	u       Update
 	view    *core.Signal[promptView]
@@ -42,40 +32,23 @@ type prompt struct {
 	// chromeW and chromeH are the window's title bar and borders around
 	// its content, learned from a reported frame when there is one.
 	chromeW, chromeH core.Points
-	canceled         bool
-	disposed         bool
+	// waits says the download it shows is one that started by itself, which
+	// Cancel leaves running.
+	waits    bool
+	canceled bool
+	disposed bool
 }
 
-// promptKey names the app the scope belongs to, by its main window or the
-// window showing it, falling back to the scope itself in windowless apps.
-func promptKey(cx *core.Scope) any {
-	if w := cx.MainWindow(); w != nil {
-		return w
-	}
-	if w := cx.CurrentWindow(); w != nil {
-		return w
-	}
-	return cx
-}
-
-func currentPrompt(key any) *prompt {
-	promptsMu.Lock()
-	defer promptsMu.Unlock()
-	return prompts[key]
-}
-
-func setPrompt(p *prompt) {
-	promptsMu.Lock()
-	prompts[p.key] = p
-	promptsMu.Unlock()
+// currentPrompt is the prompt the app shows, or nil.
+func currentPrompt(cx *core.Scope) *prompt {
+	p, _ := core.UpdaterWindow(cx).(*prompt)
+	return p
 }
 
 func forgetPrompt(p *prompt) {
-	promptsMu.Lock()
-	if prompts[p.key] == p {
-		delete(prompts, p.key)
+	if currentPrompt(p.cx) == p {
+		core.SetUpdaterWindow(p.cx, nil)
 	}
-	promptsMu.Unlock()
 }
 
 // busy reports whether p is showing an update that a new check must leave
@@ -92,39 +65,13 @@ func (p *prompt) busy() bool {
 	return false
 }
 
-// busyPrompt returns the open prompt showing a download, install or waiting
-// relaunch, if there is one.
-func busyPrompt() *prompt {
-	promptsMu.Lock()
-	open := make([]*prompt, 0, len(prompts))
-	for _, p := range prompts {
-		open = append(open, p)
-	}
-	promptsMu.Unlock()
-	for _, p := range open {
-		if p.busy() {
-			return p
-		}
+// busyPrompt returns the app's prompt while it shows a download, install or
+// waiting relaunch, or nil.
+func busyPrompt(cx *core.Scope) *prompt {
+	if p := currentPrompt(cx); p.busy() {
+		return p
 	}
 	return nil
-}
-
-// promptWindowClosed marks the prompt showing win as closed by the user or
-// the system.
-func promptWindowClosed(win *core.Window) {
-	promptsMu.Lock()
-	var closed []*prompt
-	for key, p := range prompts {
-		if p.win == win {
-			delete(prompts, key)
-			closed = append(closed, p)
-		}
-	}
-	promptsMu.Unlock()
-	for _, p := range closed {
-		p.canceled = true
-		p.disposeScope()
-	}
 }
 
 // openCheckingPrompt opens the update window in its checking state for a
@@ -140,24 +87,25 @@ func openCheckingPrompt(cx *core.Scope) *prompt {
 }
 
 // openPrompt opens or reuses the app's update window showing v, hidden
-// until its caller shows it. It returns nil where no window can open.
+// until its caller shows it. It belongs to the app, not to cx, whose window
+// may close before the update ends. It returns nil where no window can open.
 func openPrompt(cx *core.Scope, msgs locales.Messages, v promptView, u Update) *prompt {
-	key := promptKey(cx)
+	cx = core.UpdaterApp(cx)
 	scope := cx.Child()
-	p := &prompt{cx: cx, msgs: msgs, key: key, u: u, os: cx.Env().OS(), scope: scope}
+	p := &prompt{cx: cx, msgs: msgs, u: u, os: cx.Env().OS(), scope: scope}
 	p.view = core.NewSignal(scope, v)
 	p.checked = core.NewSignal(scope, Status(cx).AutomaticDownloads)
 	scope.Cleanup(func() { forgetPrompt(p) })
 	p.width, p.height = promptSize(v)
 
-	if old := currentPrompt(key); old != nil && old.win != nil && !old.win.Closed() {
+	if old := currentPrompt(cx); old != nil && old.win != nil && !old.win.Closed() {
 		p.win = old.win
 		p.width, p.height = old.width, old.height
 		p.chromeW, p.chromeH = old.chromeW, old.chromeH
 		old.canceled = true
 		forgetPrompt(old)
 		old.disposeScope()
-		setPrompt(p)
+		core.SetUpdaterWindow(cx, p)
 		p.win.Mount(p.content)
 		p.fit(v)
 		return p
@@ -181,29 +129,14 @@ func openPrompt(cx *core.Scope, msgs locales.Messages, v promptView, u Update) *
 		return nil
 	}
 	p.win = win
-	// OpenWindow may hand back a window an earlier prompt opened without
-	// this prompt knowing it, focusing it on the way; retire that prompt.
-	adoptWindow(p)
-	win.OnClose(cx, func() { promptWindowClosed(win) })
-	setPrompt(p)
-	return p
-}
-
-// adoptWindow retires any prompt already using p.win other than p.
-func adoptWindow(p *prompt) {
-	var stale []*prompt
-	promptsMu.Lock()
-	for key, old := range prompts {
-		if old != p && old.win == p.win {
-			delete(prompts, key)
-			old.canceled = true
-			stale = append(stale, old)
+	win.OnClose(cx, func() {
+		// The user or the system closed it; the prompt that shows in it now may be a later one.
+		if p := currentPrompt(cx); p != nil && p.win == win {
+			p.dismiss()
 		}
-	}
-	promptsMu.Unlock()
-	for _, old := range stale {
-		old.disposeScope()
-	}
+	})
+	core.SetUpdaterWindow(cx, p)
+	return p
 }
 
 func (p *prompt) disposeScope() {
@@ -220,7 +153,6 @@ func (p *prompt) content(wcx *core.Scope) core.Node {
 	desktop.SetTitle(wcx, p.msgs.WindowTitle())
 	wcx.OnKey("escape", p.escape)
 	wcx.OnKey("enter", p.defaultAction)
-	wcx.Cleanup(func() { p.canceled = true })
 	return p.render(wcx)
 }
 
@@ -296,10 +228,18 @@ func (p *prompt) titleBarHeight() core.Points {
 }
 
 // dismiss closes the window because its view is done, whether the user
-// answered it or the update moved on.
+// answered it or the update moved on. It ends the download the user started
+// in it; one that runs by itself goes on without the user's choice.
 func (p *prompt) dismiss() {
 	if p.canceled && p.disposed {
 		return
+	}
+	if !p.canceled && !p.disposed && p.view.GetUntracked().kind == promptDownloading {
+		if p.waits {
+			core.ChooseUpdate(p.cx, nil)
+		} else {
+			core.CancelUpdateDownload(p.cx)
+		}
 	}
 	p.canceled = true
 	forgetPrompt(p)
@@ -336,7 +276,9 @@ func (p *prompt) defaultAction() {
 }
 
 // install starts downloading the offered update, then installs it once
-// downloaded and shows the Ready view, whose Relaunch restarts the app.
+// downloaded and shows the Ready view, whose Relaunch restarts the app. While
+// a copy with automatic downloads fetches it by itself, the window shows that
+// download and goes on once it ended.
 func (p *prompt) install() {
 	if p.canceled {
 		return
@@ -350,11 +292,23 @@ func (p *prompt) install() {
 		p.openPage()
 		return
 	}
+	p.pose(downloadingView(p.msgs), true)
 	if p.cx.UpdateActive() {
-		logging.Warnf("updater: an update is already downloading or installing")
+		p.waits = true
+		core.ChooseUpdate(p.cx, func(*core.Scope) {
+			p.waits = false
+			p.download(u)
+		})
 		return
 	}
-	p.pose(downloadingView(p.msgs), true)
+	p.download(u)
+}
+
+// download downloads u, unless it is ready, and installs it.
+func (p *prompt) download(u Update) {
+	if p.canceled {
+		return
+	}
 	download(p.cx, u, func(app *core.Scope, err error) {
 		if p.canceled {
 			if err == nil {
@@ -371,7 +325,10 @@ func (p *prompt) install() {
 			return
 		}
 		p.pose(installingView(p.msgs), true)
-		installStaged(app, func(app *core.Scope, _ core.UpdateCheck, _ string, err error) {
+		installStaged(app, func(app *core.Scope, staged core.UpdateCheck, _ string, err error) {
+			if err == nil {
+				core.SetInstalledUpdate(app, staged)
+			}
 			if p.canceled {
 				return
 			}

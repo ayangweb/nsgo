@@ -13,6 +13,7 @@
 package updater
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,7 +37,9 @@ import (
 // window, which Check brings forward instead of checking again. An app that
 // presents updates itself uses Find and UpdaterStatus instead.
 func Check(cx *core.Scope) {
-	if p := busyPrompt(); p != nil {
+	// The app's, as the window that asked may close before the update ends.
+	cx = core.UpdaterApp(cx)
+	if p := busyPrompt(cx); p != nil {
 		p.show(true)
 		return
 	}
@@ -135,7 +138,7 @@ func Find(cx *core.Scope, background bool, done func(Update)) {
 					logging.Errorf("updater: %v", err)
 				}
 			}
-			if c.Err == nil && c.Version == "" && !c.Restart && c.Managed != ManagedDevelopment && c.Managed != ManagedChannel && c.Managed != ManagedStore && !cx.UpdateActive() && busyPrompt() == nil {
+			if c.Err == nil && c.Version == "" && !c.Restart && c.Managed != ManagedDevelopment && c.Managed != ManagedChannel && c.Managed != ManagedStore && !cx.UpdateActive() && busyPrompt(cx) == nil {
 				// The running version is the newest, so a package staged for an earlier update has been installed or is out of date. One still downloading, installing or waiting for Relaunch stays.
 				discardStaged(cx)
 			}
@@ -161,7 +164,7 @@ func Download(cx *core.Scope, u Update, done func(error)) {
 // download is Download whose done also hears the scope it runs under: the app's root scope once the download started, else cx.
 func download(cx *core.Scope, u Update, done func(app *core.Scope, err error)) {
 	finish := func(app *core.Scope, err error) {
-		if err != nil {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			logging.Errorf("updater: %v", err)
 		}
 		done(app, err)
@@ -194,7 +197,18 @@ func download(cx *core.Scope, u Update, done func(app *core.Scope, err error)) {
 			removeTempStaging(dir)
 		}
 		finish(app, err)
+		goOn(app)
 	})
+}
+
+// goOn runs what the user chose in the update window while an update downloaded or installed (core.ChooseUpdate), once nothing does any more, unless whoever started it took it.
+func goOn(app *core.Scope) {
+	if app.UpdateActive() {
+		return
+	}
+	if chosen := core.TakeChosenUpdate(app); chosen != nil {
+		chosen(app)
+	}
 }
 
 // sameUpdate reports whether a and b name the same package of the same version.
@@ -233,6 +247,9 @@ func installStaged(cx *core.Scope, done func(app *core.Scope, staged core.Update
 			installed(path)
 		}
 		done(app, staged, path, err)
+		if err != nil {
+			goOn(app)
+		}
 	})
 }
 
@@ -293,7 +310,7 @@ func installed(path string) {
 
 // check finds an update and shows what it found, which answered, if any, hears first.
 func check(cx *core.Scope, background bool, answered func(Update)) {
-	if background && busyPrompt() != nil {
+	if background && busyPrompt(cx) != nil {
 		return
 	}
 	Find(cx, background, func(u Update) {

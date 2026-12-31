@@ -1462,12 +1462,10 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 			continue
 		}
 		imports := importsNSGo(pkg)
-		// base/textview is imported by ui (for ui.TextView) and updater (for the
-		// update window's release notes) even when an app never constructs
-		// TextView; skip base/textview itself, ui/textview.go and updater while
+		// base/textview is imported by ui (for ui.TextView) even when an app never
+		// constructs TextView; skip base/textview itself and ui/textview.go while
 		// still checking every other package for "TextView".
-		inTextView := p == nsgoModule+"/base/textview" || strings.HasPrefix(p, nsgoModule+"/base/textview/") ||
-			p == nsgoModule+"/updater" || strings.HasPrefix(p, nsgoModule+"/updater/")
+		inTextView := p == nsgoModule+"/base/textview" || strings.HasPrefix(p, nsgoModule+"/base/textview/")
 		checkSel := imports && !inTextView
 		// base, ui, desktop, mobile, icons and updater are NSGo's built-in
 		// component/platform/icon packages; they reference optional core

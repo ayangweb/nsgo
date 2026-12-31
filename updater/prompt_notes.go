@@ -11,9 +11,9 @@ import (
 )
 
 // promptNotesText renders release notes from textview's Markdown parser alone.
-// It deliberately does not mount textview.TextView: that component draws
-// images and link menus, which would link image decoding and menu-icon
-// services into every app that carries the update window.
+// It deliberately does not mount the textview package's view component: that
+// widget draws images and link menus, which would link image decoding and
+// menu-icon services into every app that carries the update window.
 func promptNotesText(cx *core.Scope, markdown string) core.Node {
 	doc := textview.Parse(markdown)
 	children := noteBlocks(cx, doc.Blocks)
@@ -169,9 +169,11 @@ func noteList(cx *core.Scope, list textview.List) core.Node {
 			}
 			marker = core.Text{Content: label, Style: promptTypeBody.Merge(core.Style{Color: core.ColorTextMuted, MinWidth: core.Pt(promptIconSize)})}
 		}
-		content := noteBlocks(cx, item.Children)
-		row := append([]core.Node{marker}, content...)
-		rows = append(rows, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 8}, Children: row})
+		content := core.View{
+			Style:    core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0)},
+			Children: noteBlocks(cx, item.Children),
+		}
+		rows = append(rows, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 8}, Children: []core.Node{marker, content}})
 	}
 	if len(rows) == 0 {
 		return nil

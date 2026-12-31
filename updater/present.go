@@ -25,10 +25,14 @@ func presentWith(cx *core.Scope, background bool, u Update, p *prompt) {
 	if p != nil && p.canceled {
 		return
 	}
-	if p == nil && busyPrompt() != nil {
+	if p == nil && busyPrompt(cx) != nil {
 		return
 	}
 	if u.Shown {
+		// The platform's updater shows it in its own window.
+		if p != nil {
+			p.dismiss()
+		}
 		return
 	}
 	msgs := locales.For(cx)
@@ -51,6 +55,11 @@ func presentWith(cx *core.Scope, background bool, u Update, p *prompt) {
 		if !background && !showWindow(cx, p, msgs, upToDateView(msgs, u), u, true) {
 			cx.ShowAlert(core.AlertConfig{Title: msgs.UpToDate(), Message: msgs.UpToDateMessage(u.App, u.Current),
 				Actions: okActions(msgs), Cancelable: true}, func(int) {})
+		}
+	case installedAlready(cx, u):
+		// Installed, and the user chose to relaunch later: a check they ask for offers the restart again rather than the download.
+		if !background && !showWindow(cx, p, msgs, readyView(msgs, u), u, true) {
+			offerWith(cx, u, background, p)
 		}
 	case background && u.Version != "" && u.Version == skippedVersion(cx):
 		// The user skipped this version; checks they ask for still offer it.
@@ -75,6 +84,12 @@ func presentWith(cx *core.Scope, background bool, u Update, p *prompt) {
 	default:
 		offerWith(cx, u, background, p)
 	}
+}
+
+// installedAlready reports whether u installed while the app runs and waits for its restart.
+func installedAlready(cx *core.Scope, u Update) bool {
+	installed, ok := core.InstalledUpdate(cx)
+	return ok && sameUpdate(installed, u.check) && restartAfterInstall(cx, installed)
 }
 
 func okActions(msgs locales.Messages) []core.AlertAction {
@@ -126,7 +141,7 @@ func offer(cx *core.Scope, u Update, background bool) {
 // already opened, when there is one.
 func offerWith(cx *core.Scope, u Update, background bool, p *prompt) {
 	loadNotes(cx, u.Releases, func(notes []string) {
-		if cx.Disposed() || (p != nil && p.canceled) || (p == nil && busyPrompt() != nil) {
+		if cx.Disposed() || (p != nil && p.canceled) || (p == nil && busyPrompt(cx) != nil) {
 			return
 		}
 		msgs := locales.For(cx)
